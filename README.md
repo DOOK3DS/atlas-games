@@ -1,4 +1,4 @@
-﻿# Arena Console - Tauri 2 Native UI Integration
+﻿# Atlas Games - Tauri 2 Native UI Integration
 
 ## ✅ Phase 7 & 8 Complete
 

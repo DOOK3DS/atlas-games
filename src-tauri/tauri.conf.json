@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Arena Console",
+  "productName": "Atlas Games",
   "version": "0.1.0",
   "identifier": "com.atlasgames.arena",
   "build": {
@@ -18,7 +18,7 @@
   "app": {
     "windows": [
       {
-        "title": "Arena Console",
+        "title": "Atlas Games",
         "width": 1280,
         "height": 720,
         "minWidth": 1024,

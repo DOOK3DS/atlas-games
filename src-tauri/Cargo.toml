@@ -1,0 +1,47 @@
+[package]
+name = "arena-tauri"
+version = "0.1.0"
+edition = "2021"
+description = "Arena Console - Tauri 2 native app"
+
+[dependencies]
+# Workspace crates
+arena-core = { path = "../crates/arena-core" }
+arena-games = { path = "../crates/arena-games" }
+arena-hardware = { path = "../crates/arena-hardware" }
+arena-emulator = { path = "../crates/arena-emulator" }
+arena-network = { path = "../crates/arena-network" }
+arena-web = { version = "0.1.0", path = "../crates/arena-web" }
+
+# Tauri 2
+tauri = { workspace = true }
+tauri-plugin-shell = { workspace = true }
+tauri-plugin-fs = { workspace = true }
+tauri-plugin-dialog = { workspace = true }
+tauri-plugin-opener = { workspace = true }
+tauri-plugin-store = { workspace = true }
+tauri-plugin-clipboard = { workspace = true }
+tauri-plugin-process = { workspace = true }
+tauri-plugin-http = { workspace = true }
+tauri-plugin-notification = { workspace = true }
+tauri-plugin-global-shortcut = { workspace = true }
+tauri-plugin-updater = { workspace = true }
+
+# Core
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+chrono = { workspace = true }
+sysinfo = { workspace = true }
+
+# Async
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+axum = { workspace = true }
+blake3 = { workspace = true }
+walkdir = { workspace = true }
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+

@@ -1,0 +1,15 @@
+[package]
+name = "arena-platform"
+version = "0.1.0"
+edition = "2021"
+description = "Platform abstraction for Arena Console"
+
+[dependencies]
+dirs = "5"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+winreg = "0.10"
+winapi = { version = "0.3", features = ["shellapi", "winuser"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Uses standard commands

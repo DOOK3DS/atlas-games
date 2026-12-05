@@ -1,0 +1,11 @@
+[package]
+name = "arena-network"
+version = "0.1.0"
+edition = "2021"
+description = "Network and multiplayer for Arena Console"
+
+[dependencies]
+tokio = { workspace = true }
+rand = "0.8"
+serde = { workspace = true }
+serde_json = { workspace = true }

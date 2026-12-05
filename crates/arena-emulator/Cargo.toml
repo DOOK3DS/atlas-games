@@ -1,0 +1,13 @@
+[package]
+name = "arena-emulator"
+version = "0.1.0"
+edition = "2021"
+description = "Emulator management for Arena Console"
+
+[dependencies]
+arena-core = { path = "../arena-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+walkdir = { workspace = true }
+tokio = { workspace = true }
+md5 = "0.7"

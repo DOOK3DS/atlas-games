@@ -1,0 +1,62 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/arena-core",
+    "crates/arena-games",
+    "crates/arena-hardware",
+    "crates/arena-emulator",
+    "crates/arena-network",
+    "crates/arena-platform",
+    "crates/arena-web",
+    "crates/arena-cli",
+    "src-tauri",
+]
+
+[workspace.dependencies]
+tokio = { version = "1", features = ["full"] }
+axum = "0.7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.31", features = ["bundled"] }
+thiserror = "1"
+tower-http = { version = "0.5", features = ["cors", "fs"] }
+blake3 = "1"
+zip = "2"
+sysinfo = "0.32"
+walkdir = "2"
+chrono = "0.4"
+tauri = { version = "2", features = [] }
+tauri-plugin-shell = "2"
+tauri-plugin-fs = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-store = "2"
+tauri-plugin-clipboard = "2"
+tauri-plugin-process = "2"
+tauri-plugin-http = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-updater = "2"
+
+[profile.release]
+opt-level = 3
+# "thin" LTO links ~3-5x faster than fat LTO with near-identical runtime perf
+lto = "thin"
+# Parallel codegen: big win on multi-core; keeps optimization level 3
+codegen-units = 16
+strip = "symbols"
+
+[profile.dev]
+opt-level = 0
+debug = false
+# incremental compilation enabled by default in dev; keep it on
+incremental = true
+
+# Optimize third-party deps even in dev profile so runtime is usable
+# and they only compile once (cached). Our own crates stay unoptimized.
+[profile.dev.package."*"]
+opt-level = 2
+
+# Build scripts don't need the heavy dep profile
+[profile.dev.package."build-deps"]
+opt-level = 0

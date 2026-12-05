@@ -1,0 +1,18 @@
+[package]
+name = "arena-cli"
+version = "0.1.0"
+edition = "2021"
+description = "Arena Console binary entry point"
+
+[[bin]]
+name = "arena"
+path = "src/main.rs"
+
+[dependencies]
+arena-core = { path = "../arena-core" }
+arena-games = { path = "../arena-games" }
+arena-hardware = { path = "../arena-hardware" }
+arena-emulator = { path = "../arena-emulator" }
+arena-web = { path = "../arena-web" }
+tokio = { workspace = true }
+serde_json = { workspace = true }

@@ -1,0 +1,9 @@
+[package]
+name = "arena-hardware"
+version = "0.1.0"
+edition = "2021"
+description = "Hardware detection and performance barriers for Arena Console"
+
+[dependencies]
+sysinfo = { workspace = true }
+serde = { workspace = true }

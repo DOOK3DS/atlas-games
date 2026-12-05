@@ -1,0 +1,18 @@
+[package]
+name = "arena-web"
+version = "0.1.0"
+edition = "2021"
+description = "HTTP server and WebSocket for Arena Console"
+
+[dependencies]
+arena-core = { path = "../arena-core" }
+arena-games = { path = "../arena-games" }
+arena-hardware = { path = "../arena-hardware" }
+arena-emulator = { path = "../arena-emulator" }
+axum = { workspace = true, features = ["macros"] }
+tower-http = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+blake3 = { workspace = true }
+chrono = "0.4"

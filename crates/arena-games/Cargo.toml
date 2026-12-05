@@ -1,0 +1,16 @@
+[package]
+name = "arena-games"
+version = "0.1.0"
+edition = "2021"
+description = "Game discovery, indexing, and organization for Arena Console"
+
+[dependencies]
+arena-core = { path = "../arena-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+blake3 = { workspace = true }
+walkdir = { workspace = true }
+zip = { workspace = true }
+flate2 = "1"
+tar = "0.4"
+tokio = { workspace = true }

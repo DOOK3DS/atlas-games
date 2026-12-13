@@ -24,7 +24,8 @@ Mais de um computador e mais de um assistente mexem aqui. O GitHub é a cópia c
 |---|---|---|
 | Claude Code (PC, celular, nuvem) | Tudo o que está abaixo, testar e enviar ao GitHub | Abrir PR no repositório do aluno ou publicar versão sem o professor pedir |
 | `continuar-projeto` (claude-livre, quando o limite do Claude acaba) | Ler e editar arquivos; anotar no `ESTADO.md` o que fez e o que ficou sem testar | Shell, testes, git, apagar arquivo |
-| Hermes (PC) e Qwen (celular), pelo `projetos.py` | Ler, buscar, explicar, rodar os comandos liberados (`estado`, `historico`, `testes`) | Editar o código, commit, push |
+| Hermes (PC), pelo `projetos.py` | Ler, buscar, rodar os comandos liberados (`estado`, `historico`, `testes`); editar só na cópia de trabalho dele, que o Claude revisa antes de entrar | Commit, push, mexer nesta pasta direto |
+| Qwen (celular) | Ler pelos mapas e responder; mudança vira pedido para o Claude | Editar, commit, push |
 | Todos | | Pôr ROM, BIOS, save, banco, senha, token ou e-mail no repositório (ele é público) |
 
 ## Regras do projeto

@@ -16,3 +16,4 @@ arena-emulator = { path = "../arena-emulator" }
 arena-web = { path = "../arena-web" }
 tokio = { workspace = true }
 serde_json = { workspace = true }
+arena-network = { path = "../arena-network" }

@@ -24,6 +24,9 @@ pub struct Games {
     pub library_paths: Vec<String>,
     pub auto_scan: bool,
     pub show_hidden: bool,
+    /// Com o ARENA aberto neste computador, a biblioteca, os jogos e os favoritos vêm dele: o Atlas vira a janela
+    /// do ARENA (as duas partes de uma coisa só).
+    pub use_arena: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -50,8 +53,6 @@ pub struct Network {
     pub player_name: String,
     pub relay_url: String,
     pub stun_servers: Vec<String>,
-    /// Usar o ARENA do professor quando ele estiver aberto neste computador.
-    pub use_arena: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -83,7 +84,7 @@ pub struct Web {
 
 impl Default for Games {
     fn default() -> Self {
-        Self { library_paths: Vec::new(), auto_scan: true, show_hidden: false }
+        Self { library_paths: Vec::new(), auto_scan: true, show_hidden: false, use_arena: true }
     }
 }
 
@@ -110,7 +111,6 @@ impl Default for Network {
             player_name: "Player1".into(),
             relay_url: String::new(),
             stun_servers: vec!["stun.l.google.com:19302".into(), "stun1.l.google.com:19302".into()],
-            use_arena: true,
         }
     }
 }

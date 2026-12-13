@@ -5,7 +5,7 @@ use tokio::sync::{broadcast, Mutex};
 #[serde(tag = "type", content = "data")]
 pub enum Event {
     JogoIniciado { jogo_id: String, console: String },
-    JogoFinalizado { jogo_id: String, duracao_ms: u64 },
+    JogoFinalizado { jogo_id: String, segundos: u64, problema: Option<String> },
     ConfigAlterada { chave: String, valor: serde_json::Value },
     HardwareDetectado { score: u8 },
     Erro { mensagem: String },

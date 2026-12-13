@@ -48,9 +48,9 @@ if errorlevel 1 (
     exit /b 1
 )
 
-echo [2/3] Compilando projeto (modo release)...
+echo [2/3] Compilando o servidor e a linha de comando (modo release)...
 echo.
-cargo build --release
+cargo build --release -p arena-cli
 
 if errorlevel 1 (
     echo.
@@ -72,5 +72,8 @@ if exist "target\release\arena.exe" (
     echo Copiado para: arena.exe
 )
 
+echo.
+echo A janela (Tauri) se compila a parte, com o Node.js instalado:
+echo   cd ui ^&^& npm install ^&^& npm run tauri build
 echo.
 pause

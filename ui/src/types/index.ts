@@ -1,5 +1,47 @@
 // Re-export types from store
-export type { Config, EmulatorConfig, HardwareInfo, GameInfo, GameListParams, LaunchOptions } from '@/stores/useStore';
+export type { Config, EmulatorConfig, HardwareInfo, GameInfo, GameListParams, LaunchOptions, GamePage, LibraryNumbers } from '@/stores/useStore';
+import type { GameInfo } from '@/stores/useStore';
+
+/** A capa vem do servidor local do Atlas (127.0.0.1:8778). Na 0.1 apontava para a 8777, que é a porta do ARENA. */
+export function coverUrl(game: Pick<GameInfo, 'cover_hash'>, port = 8778): string | undefined {
+  return game.cover_hash ? `http://127.0.0.1:${port}/api/v1/capa/${encodeURIComponent(game.cover_hash)}` : undefined;
+}
+
+/** Formatos do Rust que a tela usa (crates/arena-web/src/servicos.rs e crates/arena-core/src/consoles.rs). */
+export interface ConsoleInfo {
+  id: string;
+  nome: string;
+  extensoes: string[];
+  nucleos: string[];
+  externo: string | null;
+  jogadores_max: number;
+}
+
+export interface BiosStatus {
+  nome: string;
+  arquivo: string;
+  existe: boolean;
+  md5_correto: boolean | null;
+}
+
+export interface ShaderInfo {
+  id: string;
+  nome: string;
+}
+
+export interface GameSettings {
+  core: string | null;
+  fullscreen: boolean | null;
+  shader: string | null;
+}
+
+export interface GameDetails {
+  game: GameInfo;
+  available_cores: string[];
+  settings: GameSettings;
+  shaders: ShaderInfo[];
+  bios: BiosStatus[];
+}
 
 export interface RelaySession {
   id: string;
@@ -99,6 +141,14 @@ export const PLATFORMS: PlatformInfo[] = [
   { id: 'xbox360', name: 'Xbox 360', short_name: 'X360', manufacturer: 'Microsoft', release_year: 2005, generation: 7, media_type: 'DVD', cpu: 'PowerPC Tri-Core', gpu: 'ATI Xenos', memory: '512 MB GDDR3', best_emulator: 'xenia', cores: ['xenia'], extensions: ['.iso', '.xex', '.chd'], color: '#107C10', icon: '🎮' },
   { id: 'arcade', name: 'Arcade (MAME/FBNeo)', short_name: 'Arcade', manufacturer: 'Various', release_year: null, generation: null, media_type: 'PCB/ROM', cpu: 'Various', gpu: 'Various', memory: 'Various', best_emulator: 'mame', cores: ['mame', 'fbneo', 'mame2003', 'mame2010', 'finalburn-neo'], extensions: ['.zip', '.7z', '.chd'], color: '#FF6600', icon: '🕹️' },
   { id: 'pc', name: 'PC (DOS/Windows)', short_name: 'PC', manufacturer: 'Various', release_year: null, generation: null, media_type: 'Floppy/CD/DVD/Digital', cpu: 'x86/x64', gpu: 'Various', memory: 'Various', best_emulator: 'dosbox', cores: ['dosbox-pure', 'dosbox-staging', 'box86', 'wine'], extensions: ['.exe', '.bat', '.com', '.conf', '.iso', '.img'], color: '#0078D7', icon: '💻' },
+  { id: '3do', name: '3DO Interactive Multiplayer', short_name: '3DO', manufacturer: 'Panasonic', release_year: 1993, generation: 5, media_type: 'CD-ROM', cpu: 'ARM60', gpu: 'Custom', memory: '2 MB RAM + 1 MB VRAM', best_emulator: 'opera', cores: ['opera'], extensions: ['.iso', '.chd', '.cue'], color: '#B8860B', icon: '💿' },
+  { id: 'atari2600', name: 'Atari 2600', short_name: '2600', manufacturer: 'Atari', release_year: 1977, generation: 2, media_type: 'Cartridge', cpu: 'MOS 6507', gpu: 'TIA', memory: '128 B RAM', best_emulator: 'stella', cores: ['stella'], extensions: ['.a26', '.bin'], color: '#B22222', icon: '🕹️' },
+  { id: 'atari7800', name: 'Atari 7800', short_name: '7800', manufacturer: 'Atari', release_year: 1986, generation: 3, media_type: 'Cartridge', cpu: 'Sally (6502)', gpu: 'MARIA', memory: '4 KB RAM', best_emulator: 'prosystem', cores: ['prosystem'], extensions: ['.a78'], color: '#B22222', icon: '🕹️' },
+  { id: 'lynx', name: 'Atari Lynx', short_name: 'Lynx', manufacturer: 'Atari', release_year: 1989, generation: 4, media_type: 'Cartridge', cpu: '65SC02', gpu: 'Suzy', memory: '64 KB RAM', best_emulator: 'handy', cores: ['handy'], extensions: ['.lnx'], color: '#B22222', icon: '🎮' },
+  { id: 'ngp', name: 'Neo Geo Pocket / Color', short_name: 'NGP', manufacturer: 'SNK', release_year: 1998, generation: 5, media_type: 'Cartridge', cpu: 'Toshiba TLCS-900H', gpu: 'K1GE', memory: '12 KB RAM', best_emulator: 'mednafen_ngp', cores: ['mednafen_ngp'], extensions: ['.ngp', '.ngc'], color: '#1E90FF', icon: '🎮' },
+  { id: 'pce', name: 'PC Engine / TurboGrafx-16', short_name: 'PCE', manufacturer: 'NEC', release_year: 1987, generation: 4, media_type: 'HuCard/CD', cpu: 'HuC6280', gpu: 'HuC6270', memory: '8 KB RAM + 64 KB VRAM', best_emulator: 'mednafen_pce_fast', cores: ['mednafen_pce_fast'], extensions: ['.pce', '.cue', '.chd'], color: '#FF8C00', icon: '🎮' },
+  { id: 'wswan', name: 'WonderSwan / Color', short_name: 'WS', manufacturer: 'Bandai', release_year: 1999, generation: 5, media_type: 'Cartridge', cpu: 'NEC V30 MZ', gpu: 'Custom', memory: '16 KB RAM', best_emulator: 'mednafen_wswan', cores: ['mednafen_wswan'], extensions: ['.ws', '.wsc'], color: '#4682B4', icon: '🎮' },
+  { id: 'vectrex', name: 'Vectrex', short_name: 'Vectrex', manufacturer: 'GCE', release_year: 1982, generation: 2, media_type: 'Cartridge', cpu: 'Motorola 6809', gpu: 'Vetorial', memory: '1 KB RAM', best_emulator: 'vecx', cores: ['vecx'], extensions: ['.vec'], color: '#2F4F4F', icon: '🎮' },
 ];
 
 export function getPlatformInfo(platformId: string): PlatformInfo | undefined {

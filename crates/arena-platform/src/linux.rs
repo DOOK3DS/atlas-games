@@ -1,154 +1,54 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::fs;
+use crate::aspas_desktop;
 
 pub struct LinuxPlatform;
 
-impl LinuxPlatform {
-    pub fn pastas_conhecidas() -> HashMap<&'static str, PathBuf> {
-        let mut map = HashMap::new();
-        if let Some(home) = dirs::home_dir() {
-            map.insert("downloads", home.join("Downloads"));
-            map.insert("documentos", home.join("Documents"));
-            map.insert("videos", home.join("Videos"));
-            map.insert("musica", home.join("Music"));
-            map.insert("imagens", home.join("Pictures"));
-        }
-        map
-    }
+type Resultado = Result<(), Box<dyn std::error::Error>>;
 
-    pub fn criar_atalho(alvo: &PathBuf, atalho_path: &PathBuf, argumentos: Option<&str>, icone: Option<&PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
-        let exec = if let Some(args) = argumentos {
-            format!("{} {}", alvo.to_string_lossy(), args)
-        } else {
-            alvo.to_string_lossy().to_string()
-        };
-        
-        let icon = icone.map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
-        
-        let content = format!(
-            "[Desktop Entry]\nType=Application\nName={}\nExec={}\nIcon={}\nTerminal=false\n",
-            atalho_path.file_stem().unwrap().to_string_lossy(),
-            exec,
-            icon
-        );
-        
-        fs::write(atalho_path, content)?;
-        Ok(())
-    }
-
-    pub fn registrar_protocolo(protocolo: &str, executavel: &PathBuf, descricao: &str) -> Result<(), Box<dyn std::error::Error>> {
-        let desktop_dir = dirs::data_local_dir()
-            .unwrap_or_else(|| PathBuf::from("/tmp"))
-            .join("applications");
-        fs::create_dir_all(&desktop_dir)?;
-        
-        let desktop_file = desktop_dir.join(format!("{}.desktop", protocolo));
-        let content = format!(
-            "[Desktop Entry]\nType=Application\nName={}\nExec={} %u\nMimeType=x-scheme-handler/{};\nTerminal=false\n",
-            descricao, executavel.to_string_lossy(), protocolo
-        );
-        
-        fs::write(&desktop_file, content)?;
-        
-        // Update mime database
-        Command::new("update-desktop-database").arg(&desktop_dir).output().ok();
-        
-        Ok(())
-    }
-
-    pub fn adicionar_ao_inicio(nome: &str, executavel: &PathBuf, argumentos: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
-        let autostart_dir = dirs::config_dir()
-            .unwrap_or_else(|| PathBuf::from("/tmp"))
-            .join("autostart");
-        fs::create_dir_all(&autostart_dir)?;
-        
-        let exec = if let Some(args) = argumentos {
-            format!("{} {}", executavel.to_string_lossy(), args)
-        } else {
-            executavel.to_string_lossy().to_string()
-        };
-        
-        let content = format!(
-            "[Desktop Entry]\nType=Application\nName={}\nExec={}\nHidden=false\nNoDisplay=false\nX-GNOME-Autostart-enabled=true\n",
-            nome, exec
-        );
-        
-        let desktop_file = autostart_dir.join(format!("{}.desktop", nome));
-        fs::write(desktop_file, content)?;
-        Ok(())
-    }
-
-    pub fn remover_do_inicio(nome: &str) -> Result<(), Box<dyn std::error::Error>> {
-        let autostart_dir = dirs::config_dir()
-            .unwrap_or_else(|| PathBuf::from("/tmp"))
-            .join("autostart");
-        let desktop_file = autostart_dir.join(format!("{}.desktop", nome));
-        fs::remove_file(desktop_file).ok();
-        Ok(())
-    }
-
-    pub fn firewall_adicionar_regra(nome: &str, porta: u16, protocolo: &str) -> Result<(), Box<dyn std::error::Error>> {
-        // Try ufw first
-        if Command::new("which").arg("ufw").output().map(|o| o.status.success()).unwrap_or(false) {
-            Command::new("ufw")
-                .args(["allow", &porta.to_string(), &format!("/{}", protocolo), "comment", nome])
-                .output()?;
-        } else if Command::new("which").arg("firewall-cmd").output().map(|o| o.status.success()).unwrap_or(false) {
-            Command::new("firewall-cmd")
-                .args(["--permanent", "--add-port", &format!("{}/{}", porta, protocolo)])
-                .output()?;
-            Command::new("firewall-cmd").args(["--reload"]).output()?;
-        }
-        Ok(())
-    }
-
-    pub fn verificar_flatpak() -> bool {
-        Command::new("which").arg("flatpak").output().map(|o| o.status.success()).unwrap_or(false)
-    }
-
-    pub fn verificar_appimage() -> bool {
-        Command::new("which").arg("appimaged").output().map(|o| o.status.success()).unwrap_or(false)
-    }
-
-    pub fn instalar_flatpak(app_id: &str) -> Result<(), Box<dyn std::error::Error>> {
-        Command::new("flatpak")
-            .args(["install", "-y", "flathub", app_id])
-            .output()?;
-        Ok(())
-    }
-
-    pub fn detectar_mesa_version() -> Option<String> {
-        let output = Command::new("glxinfo")
-            .args(["-B"])
-            .output()
-            .ok()?;
-        let stdout = String::from_utf8(output.stdout).ok()?;
-        stdout.lines()
-            .find(|l| l.contains("OpenGL version"))
-            .map(|l| l.split(':').nth(1).unwrap_or("").trim().to_string())
-    }
-
-    pub fn detectar_vulkan() -> bool {
-        Command::new("vulkaninfo")
-            .arg("--summary")
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
-    }
-
-    pub fn obter_drivers_gpu() -> Vec<String> {
-        let mut drivers = Vec::new();
-        if let Ok(output) = Command::new("lspci").args(["-k"]).output() {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            for line in stdout.lines() {
-                if line.contains("Kernel driver in use:") {
-                    drivers.push(line.trim().to_string());
-                }
-            }
-        }
-        drivers
-    }
+fn exec(executavel: &Path, argumentos: &[&str]) -> String {
+    std::iter::once(aspas_desktop(&executavel.to_string_lossy()))
+        .chain(argumentos.iter().map(|a| aspas_desktop(a)))
+        .collect::<Vec<_>>().join(" ")
 }
 
-use std::collections::HashMap;
+fn pasta(base: Option<PathBuf>, nome: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let pasta = base.ok_or("pasta do usuário não encontrada")?.join(nome);
+    fs::create_dir_all(&pasta)?;
+    Ok(pasta)
+}
+
+impl LinuxPlatform {
+    pub fn criar_atalho(alvo: &Path, atalho: &Path, argumentos: Option<&str>, icone: Option<&Path>) -> Resultado {
+        let nome = atalho.file_stem().unwrap_or_default().to_string_lossy();
+        let args: Vec<&str> = argumentos.map(|a| a.split_whitespace().collect()).unwrap_or_default();
+        let icone = icone.map(|i| i.to_string_lossy().into_owned()).unwrap_or_default();
+        fs::write(atalho, format!("[Desktop Entry]\nType=Application\nName={nome}\nExec={}\nIcon={icone}\nTerminal=false\n",
+                                  exec(alvo, &args)))?;
+        Ok(())
+    }
+
+    pub fn registrar_protocolo(protocolo: &str, executavel: &Path, descricao: &str) -> Resultado {
+        let pasta = pasta(dirs::data_local_dir(), "applications")?;
+        fs::write(pasta.join(format!("{protocolo}.desktop")), format!(
+            "[Desktop Entry]\nType=Application\nName={descricao}\nExec={} %u\nMimeType=x-scheme-handler/{protocolo};\nNoDisplay=true\n",
+            exec(executavel, &[])))?;
+        let _ = Command::new("update-desktop-database").arg(&pasta).output();
+        Ok(())
+    }
+
+    pub fn adicionar_ao_inicio(nome: &str, executavel: &Path, argumentos: Option<&str>) -> Resultado {
+        let args: Vec<&str> = argumentos.map(|a| a.split_whitespace().collect()).unwrap_or_default();
+        let pasta = pasta(dirs::config_dir(), "autostart")?;
+        fs::write(pasta.join(format!("{nome}.desktop")),
+                  format!("[Desktop Entry]\nType=Application\nName={nome}\nExec={}\n", exec(executavel, &args)))?;
+        Ok(())
+    }
+
+    pub fn remover_do_inicio(nome: &str) -> Resultado {
+        let arquivo = pasta(dirs::config_dir(), "autostart")?.join(format!("{nome}.desktop"));
+        let _ = fs::remove_file(arquivo);
+        Ok(())
+    }
+}

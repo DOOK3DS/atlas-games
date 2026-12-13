@@ -1,7 +1,8 @@
 pub mod launcher;
 pub mod graphics;
 pub mod bios;
+pub mod standalone;
 
-pub use launcher::{Launcher, LaunchConfig, ProcessHandle, CoreManager};
-pub use graphics::{GraphicsProfile, GraphicsEngine};
-pub use bios::{BiosManager, BiosInfo, BiosStatus};
+pub use launcher::{CoreManager, Fim, Launcher, LaunchConfig, Netplay};
+pub use graphics::{GraphicsProfile, Filtro, FILTROS};
+pub use bios::{BiosManager, BiosStatus};

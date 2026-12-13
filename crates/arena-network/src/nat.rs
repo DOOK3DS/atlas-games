@@ -1,149 +1,124 @@
-use std::net::SocketAddr;
+use std::net::{SocketAddr, IpAddr, Ipv4Addr};
 use std::time::Duration;
 use tokio::net::UdpSocket;
-use std::sync::Arc;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum NatType {
+    /// O computador tem endereço público: os amigos chegam direto.
     Open,
-    FullCone,
-    RestrictedCone,
-    PortRestrictedCone,
+    /// O roteador usa a mesma porta para todo destino: o "furo" costuma funcionar.
+    Cone,
+    /// Uma porta para cada destino: só com repasse (servidor no meio).
     Symmetric,
+    /// Os servidores STUN não responderam (sem internet, ou UDP bloqueado na rede).
     Unknown,
 }
 
+/// Descobre como a internet vê este computador, pelo STUN (RFC 5389). Os servidores vêm da configuração.
 pub struct NatTraversal {
-    socket: Arc<UdpSocket>,
-    stun_servers: Vec<SocketAddr>,
+    socket: UdpSocket,
+    stun_servers: Vec<String>,
 }
 
 impl NatTraversal {
-    pub async fn new() -> Result<Self, std::io::Error> {
-        let socket = Arc::new(UdpSocket::bind("0.0.0.0:0").await?);
-        let stun_servers = vec![
-            "stun.l.google.com:19302".parse().unwrap(),
-            "stun1.l.google.com:19302".parse().unwrap(),
-            "stun2.l.google.com:19302".parse().unwrap(),
-            "stun.stunprotocol.org:3478".parse().unwrap(),
-        ];
-        Ok(Self { socket, stun_servers })
+    pub async fn new(stun_servers: &[String]) -> std::io::Result<Self> {
+        Ok(Self { socket: UdpSocket::bind("0.0.0.0:0").await?, stun_servers: stun_servers.to_vec() })
     }
 
-    pub async fn detectar_tipo_nat(&self) -> NatType {
-        // STUN binding request
-        for server in &self.stun_servers {
-            if let Ok(mapped_addr) = self.stun_binding_request(*server).await {
-                return self.classificar_nat(mapped_addr).await;
+    /// O tipo de NAT e o endereço público visto pelo primeiro servidor que respondeu.
+    pub async fn detectar_tipo_nat(&self) -> (NatType, Option<SocketAddr>) {
+        let mut vistos = Vec::new();
+        for servidor in &self.stun_servers {
+            // Nome como "stun.l.google.com:19302" precisa ser procurado; a 0.1 lia como número e quebrava.
+            let Ok(Ok(enderecos)) = tokio::time::timeout(Duration::from_secs(3), tokio::net::lookup_host(servidor)).await
+                else { continue };
+            let Some(endereco) = enderecos.into_iter().find(SocketAddr::is_ipv4) else { continue };
+            if let Ok(mapeado) = self.stun_binding_request(endereco).await {
+                vistos.push(mapeado);
+                if vistos.len() == 2 { break; }
             }
         }
-        NatType::Unknown
+        let local_porta = self.socket.local_addr().map(|a| a.port()).unwrap_or(0);
+        let tipo = match vistos.as_slice() {
+            [] => NatType::Unknown,
+            [a, ..] if Some(a.ip()) == crate::codigo::endereco_local().map(IpAddr::V4) && a.port() == local_porta => NatType::Open,
+            [a, b] if a != b => NatType::Symmetric,
+            _ => NatType::Cone,
+        };
+        (tipo, vistos.first().copied())
     }
 
-    async fn stun_binding_request(&self, server: SocketAddr) -> Result<SocketAddr, std::io::Error> {
-        // STUN Binding Request (RFC 5389)
+    async fn stun_binding_request(&self, server: SocketAddr) -> std::io::Result<SocketAddr> {
         let transaction_id: [u8; 12] = rand::random();
-        let mut request = Vec::new();
+        let mut request = Vec::with_capacity(20);
         request.extend_from_slice(&0x0001u16.to_be_bytes()); // Binding Request
-        request.extend_from_slice(&0u16.to_be_bytes()); // Length (will fill)
-        request.extend_from_slice(&0x2112A442u32.to_be_bytes()); // Magic cookie
+        request.extend_from_slice(&0u16.to_be_bytes()); // sem atributos
+        request.extend_from_slice(&0x2112A442u32.to_be_bytes()); // magic cookie
         request.extend_from_slice(&transaction_id);
-        
-        // Update length
-        let len = (request.len() - 4) as u16;
-        request[2..4].copy_from_slice(&len.to_be_bytes());
-        
-        self.socket.send_to(&request, server).await?;
-        
-        let mut buf = [0u8; 1024];
-        let (len, _) = tokio::time::timeout(Duration::from_secs(3), self.socket.recv_from(&mut buf)).await??;
-        
-        // Parse response for XOR-MAPPED-ADDRESS
-        self.parse_xor_mapped_address(&buf[..len], &transaction_id)
-    }
-
-    fn parse_xor_mapped_address(&self, data: &[u8], transaction_id: &[u8; 12]) -> Result<SocketAddr, std::io::Error> {
-        if data.len() < 20 { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "Resposta curta")); }
-        
-        // Verify transaction ID
-        if &data[8..20] != transaction_id { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "Transaction ID mismatch")); }
-        
-        // Parse attributes
-        let mut i = 20;
-        while i + 4 <= data.len() {
-            let attr_type = u16::from_be_bytes([data[i], data[i+1]]);
-            let attr_len = u16::from_be_bytes([data[i+2], data[i+3]]);
-            i += 4;
-            
-            if attr_type == 0x0020 { // XOR-MAPPED-ADDRESS
-                if i + attr_len as usize > data.len() { break; }
-                let family = data[i+1];
-                let port = u16::from_be_bytes([data[i+2], data[i+3]]) ^ 0x2112;
-                let addr_bytes = &data[i+4..i+4+attr_len as usize - 4];
-                
-                let ip = if family == 1 { // IPv4
-                    let xor_addr = u32::from_be_bytes([addr_bytes[0], addr_bytes[1], addr_bytes[2], addr_bytes[3]]);
-                    let mapped = xor_addr ^ 0x2112A442;
-                    std::net::Ipv4Addr::from(mapped).into()
-                } else { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "IPv6 não suportado")); };
-                
-                return Ok(SocketAddr::new(ip, port));
-            }
-            
-            i += attr_len as usize;
-            // Padding to 4-byte boundary
-            if attr_len % 4 != 0 { i += 4 - (attr_len % 4) as usize; }
-        }
-        
-        Err(std::io::Error::new(std::io::ErrorKind::NotFound, "XOR-MAPPED-ADDRESS não encontrado"))
-    }
-
-    async fn classificar_nat(&self, _mapped_addr: SocketAddr) -> NatType {
-        // Test with different STUN servers to classify NAT type
-        // Simplified classification
-        NatType::RestrictedCone
-    }
-
-    pub async fn hole_punching(&self, peer_addr: SocketAddr, duracao: Duration) -> Result<(), std::io::Error> {
-        let start = std::time::Instant::now();
-        let mut buf = [0u8; 1024];
-        
-        while start.elapsed() < duracao {
-            // Send punch packet
-            self.socket.send_to(b"PUNCH", peer_addr).await?;
-            
-            // Try to receive
-            match tokio::time::timeout(Duration::from_millis(100), self.socket.recv_from(&mut buf)).await {
-                Ok(Ok((len, addr))) => {
-                    if addr == peer_addr && len > 0 {
-                        return Ok(());
+        for _ in 0..2 {
+            self.socket.send_to(&request, server).await?;
+            let mut buf = [0u8; 1024];
+            match tokio::time::timeout(Duration::from_secs(2), self.socket.recv_from(&mut buf)).await {
+                Ok(Ok((len, de))) if de == server => {
+                    if let Some(endereco) = parse_xor_mapped_address(&buf[..len], &transaction_id) {
+                        return Ok(endereco);
                     }
                 }
-                Ok(Err(e)) => return Err(e),
-                Err(_) => {} // timeout
+                _ => continue,
             }
-            
-            tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        
-        Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "Hole punching falhou"))
+        Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "o servidor STUN não respondeu"))
     }
 
-    pub fn endereco_local(&self) -> Result<SocketAddr, std::io::Error> {
+    pub fn endereco_local(&self) -> std::io::Result<SocketAddr> {
         self.socket.local_addr()
     }
 }
 
-pub struct UpnpManager;
+/// O XOR-MAPPED-ADDRESS da resposta. None se a resposta for de outro pedido ou estiver cortada.
+pub fn parse_xor_mapped_address(data: &[u8], transaction_id: &[u8; 12]) -> Option<SocketAddr> {
+    if data.len() < 20 || data[0..2] != [0x01, 0x01] || &data[8..20] != transaction_id {
+        return None;
+    }
+    let mut i = 20;
+    while i + 4 <= data.len() {
+        let tipo = u16::from_be_bytes([data[i], data[i + 1]]);
+        let tamanho = u16::from_be_bytes([data[i + 2], data[i + 3]]) as usize;
+        let valor = data.get(i + 4..i + 4 + tamanho)?;
+        if tipo == 0x0020 && tamanho >= 8 && valor[1] == 0x01 {
+            let porta = u16::from_be_bytes([valor[2], valor[3]]) ^ 0x2112;
+            let ip = u32::from_be_bytes([valor[4], valor[5], valor[6], valor[7]]) ^ 0x2112A442;
+            return Some(SocketAddr::new(IpAddr::V4(Ipv4Addr::from(ip)), porta));
+        }
+        i += 4 + tamanho.div_ceil(4) * 4;
+    }
+    None
+}
 
-impl UpnpManager {
-    pub async fn adicionar_porta(_porta_externa: u16, _porta_interna: u16, _protocolo: &str, _descricao: &str) -> Result<(), std::io::Error> {
-        // SSDP discovery for UPnP IGD
-        // Simplified - would need full implementation
-        Ok(())
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn le_a_resposta_do_stun() {
+        let id = [7u8; 12];
+        let mut resposta = vec![0x01, 0x01, 0, 12, 0x21, 0x12, 0xA4, 0x42];
+        resposta.extend_from_slice(&id);
+        // 203.0.113.5:40000, misturado com o magic cookie
+        let porta = 40000u16 ^ 0x2112;
+        let ip = u32::from(Ipv4Addr::new(203, 0, 113, 5)) ^ 0x2112A442;
+        resposta.extend_from_slice(&[0x00, 0x20, 0, 8, 0, 0x01]);
+        resposta.extend_from_slice(&porta.to_be_bytes());
+        resposta.extend_from_slice(&ip.to_be_bytes());
+        assert_eq!(parse_xor_mapped_address(&resposta, &id), Some("203.0.113.5:40000".parse().unwrap()));
+        // Cortada no meio, ou de outro pedido: nada (a 0.1 quebrava com a cortada).
+        assert_eq!(parse_xor_mapped_address(&resposta[..30], &id), None);
+        assert_eq!(parse_xor_mapped_address(&resposta, &[0; 12]), None);
     }
 
-    pub async fn remover_porta(_porta_externa: u16, _protocolo: &str) -> Result<(), std::io::Error> {
-        Ok(())
+    #[tokio::test]
+    async fn sem_servidor_nao_quebra() {
+        let nat = NatTraversal::new(&["nao-existe.invalid:3478".into()]).await.unwrap();
+        assert_eq!(nat.detectar_tipo_nat().await, (NatType::Unknown, None));
     }
 }

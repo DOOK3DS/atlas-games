@@ -1,6 +1,6 @@
 [package]
 name = "arena-core"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Core domain logic for Arena Console"
 
@@ -10,4 +10,3 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 rusqlite = { workspace = true }
 tokio = { workspace = true }
-chrono = { workspace = true }

@@ -1,6 +1,6 @@
 [package]
 name = "arena-cli"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Arena Console binary entry point"
 
@@ -16,3 +16,4 @@ arena-emulator = { path = "../arena-emulator" }
 arena-web = { path = "../arena-web" }
 tokio = { workspace = true }
 serde_json = { workspace = true }
+arena-network = { path = "../arena-network" }

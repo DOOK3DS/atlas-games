@@ -1,6 +1,6 @@
 [package]
 name = "arena-games"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Game discovery, indexing, and organization for Arena Console"
 
@@ -14,3 +14,4 @@ zip = { workspace = true }
 flate2 = "1"
 tar = "0.4"
 tokio = { workspace = true }
+chrono = { workspace = true }

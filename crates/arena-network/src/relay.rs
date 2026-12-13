@@ -1,319 +1,219 @@
-use std::net::SocketAddr;
-use std::collections::HashMap;
-use std::sync::Arc;
-use tokio::sync::{Mutex, mpsc};
-use tokio::net::UdpSocket;
-use std::time::{Duration, Instant};
-use rand::Rng;
-use serde::{Deserialize, Serialize};
+//! O ponto de encontro das partidas pela internet: quem hospeda pede um código; quem entra diz o código e recebe o
+//! endereço de quem hospeda (e o contrário), para o RetroArch de um conectar no do outro. É só o encontro: o jogo
+//! não passa pelo servidor.
+//!
+//! Mensagens em JSON, uma por pacote UDP. O servidor sorteia os códigos (ninguém escolhe o de outra pessoa) e
+//! esquece quem fica 30 s sem dar sinal.
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use serde::{Deserialize, Serialize};
+use tokio::net::UdpSocket;
+use tokio::sync::Mutex;
+
+/// Quantas salas o servidor guarda ao mesmo tempo.
+const SALAS_NO_MAXIMO: usize = 10_000;
+const SEM_SINAL: Duration = Duration::from_secs(30);
+/// O maior pacote aceito: sem picotar na internet.
+const MAIOR_PACOTE: usize = 1200;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RelayMessage {
     pub tipo: RelayMsgType,
+    #[serde(default)]
     pub codigo: String,
-    pub remetente: Option<String>,
-    pub destinatario: Option<String>,
-    pub payload: Option<Vec<u8>>,
+    /// Endereço do outro lado (no aviso de conexão) ou o motivo (no erro).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texto: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum RelayMsgType {
+    /// Cliente: quero uma sala. Servidor: aqui está o código (no campo codigo).
     Registrar,
     Registrado,
+    /// Cliente: quero entrar na sala `codigo`. Servidor (aos dois): o outro está em `texto`.
     Conectar,
     Conexao,
-    Dados,
-    Desconectar,
     Heartbeat,
+    Desconectar,
     Erro,
 }
 
-#[derive(Debug, Clone)]
-pub struct ClienteRelay {
-    pub id: String,
-    pub addr: SocketAddr,
-    pub codigo: String,
-    pub ultimo_heartbeat: Instant,
-    pub tx: mpsc::UnboundedSender<RelayMessage>,
+impl RelayMessage {
+    fn novo(tipo: RelayMsgType, codigo: &str, texto: Option<String>) -> Self {
+        Self { tipo, codigo: codigo.to_string(), texto }
+    }
+}
+
+struct Sala {
+    dono: SocketAddr,
+    ultimo_sinal: Instant,
 }
 
 pub struct RelayServer {
-    socket: Arc<UdpSocket>,
-    clientes: Arc<Mutex<HashMap<String, ClienteRelay>>>,
-    codigos: Arc<Mutex<HashMap<String, String>>>, // codigo -> cliente_id
+    socket: UdpSocket,
+    salas: Mutex<HashMap<String, Sala>>,
 }
 
 impl RelayServer {
-    pub async fn new(bind_addr: &str) -> Result<Self, std::io::Error> {
-        let socket = Arc::new(UdpSocket::bind(bind_addr).await?);
-        Ok(Self {
-            socket,
-            clientes: Arc::new(Mutex::new(HashMap::new())),
-            codigos: Arc::new(Mutex::new(HashMap::new())),
-        })
+    pub async fn new(bind_addr: &str) -> std::io::Result<Self> {
+        Ok(Self { socket: UdpSocket::bind(bind_addr).await?, salas: Mutex::new(HashMap::new()) })
     }
 
-    pub async fn iniciar(&self) {
-        let mut buf = [0u8; 65536];
+    pub fn endereco(&self) -> std::io::Result<SocketAddr> {
+        self.socket.local_addr()
+    }
+
+    pub async fn iniciar(self: Arc<Self>) {
+        let limpeza = Arc::clone(&self);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                limpeza.salas.lock().await.retain(|_, sala| sala.ultimo_sinal.elapsed() < SEM_SINAL);
+            }
+        });
+        let mut buf = [0u8; MAIOR_PACOTE];
         loop {
-            match self.socket.recv_from(&mut buf).await {
-                Ok((len, addr)) => {
-                    let data = &buf[..len];
-                    if let Ok(msg) = serde_json::from_slice::<RelayMessage>(data) {
-                        self.processar_mensagem(msg, addr).await;
-                    }
-                }
-                Err(e) => eprintln!("Erro recv: {}", e),
+            // Pacote maior que o limite chega cortado e não vira JSON: é ignorado.
+            let Ok((len, de)) = self.socket.recv_from(&mut buf).await else { continue };
+            if let Ok(msg) = serde_json::from_slice::<RelayMessage>(&buf[..len]) {
+                self.processar(msg, de).await;
             }
         }
     }
 
-    async fn processar_mensagem(&self, msg: RelayMessage, addr: SocketAddr) {
+    async fn processar(&self, msg: RelayMessage, de: SocketAddr) {
+        let mut salas = self.salas.lock().await;
         match msg.tipo {
-            RelayMsgType::Registrar => self.registrar_cliente(msg, addr).await,
-            RelayMsgType::Conectar => self.conectar_cliente(msg, addr).await,
-            RelayMsgType::Dados => self.encaminhar_dados(msg).await,
-            RelayMsgType::Desconectar => self.desconectar_cliente(&msg.codigo).await,
-            RelayMsgType::Heartbeat => self.heartbeat(&msg.codigo).await,
+            RelayMsgType::Registrar => {
+                if salas.len() >= SALAS_NO_MAXIMO {
+                    return self.responder(RelayMsgType::Erro, "", Some("Servidor cheio. Tente daqui a pouco."), de).await;
+                }
+                let codigo = loop {
+                    let codigo = gerar_codigo();
+                    if !salas.contains_key(&codigo) { break codigo; }
+                };
+                salas.insert(codigo.clone(), Sala { dono: de, ultimo_sinal: Instant::now() });
+                drop(salas);
+                self.responder(RelayMsgType::Registrado, &codigo, None, de).await;
+            }
+            RelayMsgType::Conectar => {
+                let Some(sala) = salas.get(&msg.codigo.to_uppercase()) else {
+                    drop(salas);
+                    return self.responder(RelayMsgType::Erro, &msg.codigo, Some("Sala não encontrada. Confira o código."), de).await;
+                };
+                let dono = sala.dono;
+                drop(salas);
+                self.responder(RelayMsgType::Conexao, &msg.codigo, Some(&de.to_string()), dono).await;
+                self.responder(RelayMsgType::Conexao, &msg.codigo, Some(&dono.to_string()), de).await;
+            }
+            // Só o dono da sala renova ou fecha (mesmo endereço que a criou).
+            RelayMsgType::Heartbeat => {
+                if let Some(sala) = salas.get_mut(&msg.codigo).filter(|s| s.dono == de) {
+                    sala.ultimo_sinal = Instant::now();
+                }
+            }
+            RelayMsgType::Desconectar => {
+                if salas.get(&msg.codigo).is_some_and(|s| s.dono == de) {
+                    salas.remove(&msg.codigo);
+                }
+            }
             _ => {}
         }
     }
 
-    async fn registrar_cliente(&self, msg: RelayMessage, addr: SocketAddr) {
-        let codigo = msg.codigo.clone();
-        let cliente_id = if codigo.is_empty() {
-            Self::gerar_codigo()
-        } else {
-            codigo
-        };
-
-        let (tx, mut rx) = mpsc::unbounded_channel::<RelayMessage>();
-        let cliente = ClienteRelay {
-            id: cliente_id.clone(),
-            addr,
-            codigo: cliente_id.clone(),
-            ultimo_heartbeat: Instant::now(),
-            tx,
-        };
-
-        self.clientes.lock().await.insert(cliente_id.clone(), cliente);
-        self.codigos.lock().await.insert(cliente_id.clone(), cliente_id.clone());
-
-        // Responder com código
-        let resposta = RelayMessage {
-            tipo: RelayMsgType::Registrado,
-            codigo: cliente_id.clone(),
-            remetente: Some("server".to_string()),
-            destinatario: None,
-            payload: None,
-        };
-        let _ = self.enviar_para_addr(&resposta, addr).await;
-
-        // Task para enviar mensagens para este cliente
-        let socket = self.socket.clone();
-        tokio::spawn(async move {
-            while let Some(msg) = rx.recv().await {
-                let _ = Self::enviar_msg(&socket, &msg, addr).await;
-            }
-        });
-
-        // Cleanup task
-        let clientes = self.clientes.clone();
-        let codigos = self.codigos.clone();
-        let id = cliente_id.clone();
-        tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(Duration::from_secs(10)).await;
-                let mut clientes_lock = clientes.lock().await;
-                if let Some(c) = clientes_lock.get(&id) {
-                    if c.ultimo_heartbeat.elapsed() > Duration::from_secs(30) {
-                        clientes_lock.remove(&id);
-                        codigos.lock().await.remove(&id);
-                        break;
-                    }
-                } else { break; }
-            }
-        });
-    }
-
-    async fn conectar_cliente(&self, msg: RelayMessage, addr: SocketAddr) {
-        if let Some(destinatario) = &msg.destinatario {
-            let clientes = self.clientes.lock().await;
-            if let Some(dest) = clientes.get(destinatario) {
-                // Notify destinatário about incoming connection
-                let aviso = RelayMessage {
-                    tipo: RelayMsgType::Conexao,
-                    codigo: msg.codigo.clone(),
-                    remetente: Some(msg.codigo.clone()),
-                    destinatario: Some(destinatario.clone()),
-                    payload: msg.payload,
-                };
-                let _ = dest.tx.send(aviso);
-                
-                // Respond to sender with destinatario addr
-                let resposta = RelayMessage {
-                    tipo: RelayMsgType::Conexao,
-                    codigo: msg.codigo,
-                    remetente: Some("server".to_string()),
-                    destinatario: Some(destinatario.clone()),
-                    payload: Some(serde_json::to_vec(&dest.addr).unwrap_or_default()),
-                };
-                let _ = self.enviar_para_addr(&resposta, addr).await;
-            } else {
-                let erro = RelayMessage {
-                    tipo: RelayMsgType::Erro,
-                    codigo: msg.codigo,
-                    remetente: Some("server".to_string()),
-                    destinatario: None,
-                    payload: Some(b"Destinatario nao encontrado".to_vec()),
-                };
-                let _ = self.enviar_para_addr(&erro, addr).await;
-            }
+    async fn responder(&self, tipo: RelayMsgType, codigo: &str, texto: Option<&str>, para: SocketAddr) {
+        if let Ok(dados) = serde_json::to_vec(&RelayMessage::novo(tipo, codigo, texto.map(String::from))) {
+            let _ = self.socket.send_to(&dados, para).await;
         }
-    }
-
-    async fn encaminhar_dados(&self, msg: RelayMessage) {
-        if let Some(destinatario) = &msg.destinatario {
-            let clientes = self.clientes.lock().await;
-            if let Some(dest) = clientes.get(destinatario) {
-                let _ = dest.tx.send(msg);
-            }
-        }
-    }
-
-    async fn desconectar_cliente(&self, codigo: &str) {
-        self.clientes.lock().await.remove(codigo);
-        self.codigos.lock().await.remove(codigo);
-    }
-
-    async fn heartbeat(&self, codigo: &str) {
-        let mut clientes = self.clientes.lock().await;
-        if let Some(c) = clientes.get_mut(codigo) {
-            c.ultimo_heartbeat = Instant::now();
-        }
-    }
-
-    async fn enviar_para_addr(&self, msg: &RelayMessage, addr: SocketAddr) -> Result<(), std::io::Error> {
-        let data = serde_json::to_vec(msg).unwrap();
-        self.socket.send_to(&data, addr).await?;
-        Ok(())
-    }
-
-    async fn enviar_msg(socket: &UdpSocket, msg: &RelayMessage, addr: SocketAddr) -> Result<(), std::io::Error> {
-        let data = serde_json::to_vec(msg).unwrap();
-        socket.send_to(&data, addr).await?;
-        Ok(())
-    }
-
-    fn gerar_codigo() -> String {
-        const CHARS: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-        let mut rng = rand::thread_rng();
-        (0..6).map(|_| CHARS[rng.gen_range(0..CHARS.len())] as char).collect()
     }
 }
 
+fn gerar_codigo() -> String {
+    use rand::Rng;
+    const CHARS: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let mut rng = rand::thread_rng();
+    (0..6).map(|_| CHARS[rng.gen_range(0..CHARS.len())] as char).collect()
+}
+
+/// O lado de quem joga. A mesma porta UDP fala com o servidor do começo ao fim.
 pub struct RelayClient {
     socket: Arc<UdpSocket>,
-    _server_addr: SocketAddr,
     meu_codigo: String,
-    rx: mpsc::UnboundedReceiver<RelayMessage>,
-    _tx: mpsc::UnboundedSender<RelayMessage>,
+    sinal: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl RelayClient {
-    pub async fn conectar(server: &str, codigo: Option<String>) -> Result<Self, std::io::Error> {
-        let server_addr: SocketAddr = server.parse().map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "Endereço inválido"))?;
-        let socket = Arc::new(UdpSocket::bind("0.0.0.0:0").await?);
-        socket.connect(&server_addr).await?;
-        
-        let (tx, rx) = mpsc::unbounded_channel();
-        let tx_clone = tx.clone();
-        let client = Self {
-            socket: socket.clone(),
-            _server_addr: server_addr,
-            meu_codigo: codigo.unwrap_or_default(),
-            rx,
-            _tx: tx,
-        };
-        
-        // Registrar
-        let msg = RelayMessage {
-            tipo: RelayMsgType::Registrar,
-            codigo: client.meu_codigo.clone(),
-            remetente: None,
-            destinatario: None,
-            payload: None,
-        };
-        let data = serde_json::to_vec(&msg).unwrap();
-        client.socket.send(&data).await?;
-        
-        // Task de recebimento
-        let socket_recv = socket.clone();
-        let tx_recv = tx_clone;
-        tokio::spawn(async move {
-            let mut buf = [0u8; 65536];
-            loop {
-                if let Ok(len) = socket_recv.recv(&mut buf).await {
-                    if let Ok(msg) = serde_json::from_slice::<RelayMessage>(&buf[..len]) {
-                        let _ = tx_recv.send(msg);
-                    }
-                }
-            }
-        });
-        
-        // Heartbeat
-        let socket_hb = socket.clone();
-        let meu_codigo = client.meu_codigo.clone();
-        tokio::spawn(async move {
+    /// Conecta ao servidor ("relay.exemplo.com:3478").
+    pub async fn conectar(servidor: &str) -> std::io::Result<Self> {
+        let endereco = tokio::net::lookup_host(servidor).await?.next()
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "servidor de partidas não encontrado"))?;
+        let socket = UdpSocket::bind("0.0.0.0:0").await?;
+        socket.connect(endereco).await?;
+        Ok(Self { socket: Arc::new(socket), meu_codigo: String::new(), sinal: None })
+    }
+
+    async fn enviar(&self, tipo: RelayMsgType, codigo: &str) -> std::io::Result<()> {
+        self.socket.send(&serde_json::to_vec(&RelayMessage::novo(tipo, codigo, None))?).await.map(|_| ())
+    }
+
+    /// Espera a próxima mensagem do servidor.
+    pub async fn proximo_evento(&self, limite: Duration) -> std::io::Result<RelayMessage> {
+        let mut buf = [0u8; MAIOR_PACOTE];
+        let len = tokio::time::timeout(limite, self.socket.recv(&mut buf)).await
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "o servidor de partidas não respondeu"))??;
+        serde_json::from_slice(&buf[..len]).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+    }
+
+    /// Cria a sala e guarda o código que o servidor sorteou. Mantém a sala viva até o cliente ser solto.
+    pub async fn criar_sala(&mut self) -> std::io::Result<String> {
+        self.enviar(RelayMsgType::Registrar, "").await?;
+        let resposta = self.proximo_evento(Duration::from_secs(5)).await?;
+        if resposta.tipo != RelayMsgType::Registrado {
+            return Err(std::io::Error::other(resposta.texto.unwrap_or_else(|| "o servidor recusou a sala".into())));
+        }
+        self.meu_codigo = resposta.codigo.clone();
+        let (socket, codigo) = (Arc::clone(&self.socket), resposta.codigo.clone());
+        self.sinal = Some(tokio::spawn(async move {
+            let sinal = serde_json::to_vec(&RelayMessage::novo(RelayMsgType::Heartbeat, &codigo, None)).unwrap_or_default();
             loop {
                 tokio::time::sleep(Duration::from_secs(10)).await;
-                let msg = RelayMessage {
-                    tipo: RelayMsgType::Heartbeat,
-                    codigo: meu_codigo.clone(),
-                    remetente: None,
-                    destinatario: None,
-                    payload: None,
-                };
-                let data = serde_json::to_vec(&msg).unwrap();
-                let _ = socket_hb.send(&data).await;
+                let _ = socket.send(&sinal).await;
             }
-        });
-        
-        Ok(client)
+        }));
+        Ok(resposta.codigo)
     }
 
-    pub async fn proximo_evento(&mut self) -> Option<RelayMessage> {
-        self.rx.recv().await
-    }
-
-    pub async fn conectar_a(&self, codigo_destino: &str) -> Result<(), std::io::Error> {
-        let msg = RelayMessage {
-            tipo: RelayMsgType::Conectar,
-            codigo: self.meu_codigo.clone(),
-            remetente: None,
-            destinatario: Some(codigo_destino.to_string()),
-            payload: None,
-        };
-        let data = serde_json::to_vec(&msg).unwrap();
-        self.socket.send(&data).await?;
-        Ok(())
-    }
-
-    pub async fn enviar_dados(&self, destinatario: &str, dados: Vec<u8>) -> Result<(), std::io::Error> {
-        let msg = RelayMessage {
-            tipo: RelayMsgType::Dados,
-            codigo: self.meu_codigo.clone(),
-            remetente: None,
-            destinatario: Some(destinatario.to_string()),
-            payload: Some(dados),
-        };
-        let data = serde_json::to_vec(&msg).unwrap();
-        self.socket.send(&data).await?;
-        Ok(())
+    /// Entra na sala e devolve o endereço de quem hospeda.
+    pub async fn entrar(&self, codigo: &str) -> std::io::Result<SocketAddr> {
+        self.enviar(RelayMsgType::Conectar, &codigo.trim().to_uppercase()).await?;
+        let resposta = self.proximo_evento(Duration::from_secs(5)).await?;
+        match (resposta.tipo, resposta.texto) {
+            (RelayMsgType::Conexao, Some(texto)) => texto.parse()
+                .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "endereço estranho do servidor")),
+            (_, texto) => Err(std::io::Error::other(texto.unwrap_or_else(|| "não deu para entrar".into()))),
+        }
     }
 
     pub fn meu_codigo(&self) -> &str {
         &self.meu_codigo
+    }
+}
+
+impl Drop for RelayClient {
+    fn drop(&mut self) {
+        if let Some(sinal) = self.sinal.take() {
+            sinal.abort();
+        }
+        if !self.meu_codigo.is_empty() {
+            let saida = serde_json::to_vec(&RelayMessage::novo(RelayMsgType::Desconectar, &self.meu_codigo, None));
+            if let Ok(saida) = saida {
+                let _ = self.socket.try_send(&saida);
+            }
+        }
     }
 }

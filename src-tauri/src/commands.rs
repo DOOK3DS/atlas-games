@@ -1,683 +1,332 @@
-//! Tauri commands - Bridge between frontend and backend
+//! Os comandos que a tela chama (invoke). Cada um só repassa aos serviços do Atlas (crates/arena-web/src/servicos.rs),
+//! os mesmos do servidor HTTP: o que funciona num funciona no outro.
 
 use crate::state::AppState;
-use arena_core::{paths::ArenaPaths};
-use arena_emulator::launcher::{Launcher, LaunchConfig, CoreManager};
-use arena_games::indexer::JogoIndexado;
-use arena_hardware::detector::Detector;
-use arena_network::relay::{RelayClient, RelayMessage};
+use arena_core::consoles::{self, Console};
+use arena_core::models::{GameInfo, GameSettings};
+use arena_core::Config;
+use arena_games::library::{Filtro, Numeros};
+use arena_games::{Pagina, Relatorio};
+use arena_hardware::HardwareInfo;
+use arena_web::servicos::{Detalhes, Sessao};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use std::path::PathBuf;
-use tauri::{command, State, Window, AppHandle, Emitter, Manager};
+use std::sync::Arc;
+use tauri::{command, AppHandle, Manager, State, Window};
 use tauri_plugin_dialog::DialogExt;
-
 use tauri_plugin_notification::NotificationExt;
-use tracing::info;
 
-// ============================================================================
-// Request/Response Types
-// ============================================================================
+// rename_all = "snake_case": a tela manda { game_id }, como o resto do Atlas. Sem isso o Tauri 2 espera
+// { gameId } e o comando falha (na 0.1, favoritar e esconder davam "missing required key gameId").
+type Resposta<T> = Result<T, String>;
 
-#[derive(Debug, Serialize, Deserialize)]
-pub struct GameListResponse {
-    pub games: Vec<JogoIndexado>,
-    pub total: usize,
-    pub page: usize,
-    pub page_size: usize,
+/// O trabalho de disco e de banco fora da thread da janela.
+async fn fora<T: Send + 'static>(state: &State<'_, AppState>,
+                                 f: impl FnOnce(&Arc<arena_web::Servicos>) -> arena_core::Result<T> + Send + 'static) -> Resposta<T> {
+    let servicos = Arc::clone(&state.servicos);
+    tauri::async_runtime::spawn_blocking(move || f(&servicos)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-pub struct GameDetailsResponse {
-    pub game: JogoIndexado,
-    pub available_cores: Vec<String>,
+// ---- Jogos ----
+
+#[command(rename_all = "snake_case")]
+pub async fn get_games(state: State<'_, AppState>, page: Option<usize>, page_size: Option<usize>, search: Option<String>,
+                       platform: Option<String>, favorite_only: Option<bool>, sort_by: Option<String>,
+                       sort_order: Option<String>) -> Resposta<Pagina> {
+    let filtro = Filtro { page, page_size, search, platform, favorite_only, sort_by, sort_order };
+    fora(&state, move |s| s.listar(&filtro)).await
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[command(rename_all = "snake_case")]
+pub async fn get_library_numbers(state: State<'_, AppState>) -> Resposta<Numeros> {
+    fora(&state, |s| s.numeros()).await
+}
+
+#[command(rename_all = "snake_case")]
+pub async fn get_recent_games(state: State<'_, AppState>, limit: Option<usize>) -> Resposta<Vec<GameInfo>> {
+    fora(&state, move |s| s.recentes(limit.unwrap_or(10))).await
+}
+
+#[command(rename_all = "snake_case")]
+pub async fn get_game_details(state: State<'_, AppState>, game_id: String) -> Resposta<Detalhes> {
+    fora(&state, move |s| s.detalhes(&game_id)).await
+}
+
+#[command(rename_all = "snake_case")]
+pub async fn set_game_settings(state: State<'_, AppState>, game_id: String, settings: GameSettings) -> Resposta<()> {
+    fora(&state, move |s| s.salvar_perfil(&game_id, &settings)).await
+}
+
+#[command(rename_all = "snake_case")]
+pub async fn toggle_favorite(state: State<'_, AppState>, game_id: String) -> Resposta<bool> {
+    fora(&state, move |s| s.alternar_favorito(&game_id)).await
+}
+
+#[command(rename_all = "snake_case")]
+pub async fn remove_game(state: State<'_, AppState>, game_id: String) -> Resposta<()> {
+    fora(&state, move |s| s.esconder(&game_id)).await
+}
+
+#[command(rename_all = "snake_case")]
+pub async fn add_game_path(state: State<'_, AppState>, path: String) -> Resposta<()> {
+    fora(&state, move |s| s.adicionar_pasta(&path)).await
+}
+
+#[derive(Debug, Deserialize)]
 pub struct ScanGamesRequest {
+    #[serde(default)]
     pub paths: Vec<String>,
-    pub recursive: bool,
-    pub force_refresh: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[command(rename_all = "snake_case")]
+pub async fn scan_games(state: State<'_, AppState>, request: Option<ScanGamesRequest>) -> Resposta<usize> {
+    let pastas = request.map(|r| r.paths).unwrap_or_default();
+    fora(&state, move |s| {
+        for pasta in pastas.iter().filter(|p| !s.config().games.library_paths.contains(p)) {
+            s.adicionar_pasta(pasta)?;
+        }
+        s.escanear()
+    }).await
+}
+
+#[command(rename_all = "snake_case")]
+pub async fn organize_games(state: State<'_, AppState>) -> Resposta<Relatorio> {
+    fora(&state, |s| s.organizar()).await
+}
+
+#[command(rename_all = "snake_case")]
+pub fn get_consoles() -> Vec<Console> {
+    consoles::todos().to_vec()
+}
+
+#[derive(Debug, Deserialize)]
 pub struct LaunchGameRequest {
     pub game_id: String,
-    pub core_override: Option<String>,
-    pub fullscreen: bool,
-    pub players: Option<u8>,
+    #[serde(default)]
+    pub fullscreen: Option<bool>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-pub struct SettingsResponse {
-    pub config: Value,
-    pub hardware: Value,
+#[derive(Debug, Serialize)]
+pub struct LaunchResult {
+    pub message: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-pub struct UpdateSettingsRequest {
-    pub config: Value,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct RelayConnectRequest {
-    pub server: String,
-    pub code: Option<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct RelayConnectToRequest {
-    pub target_code: String,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct RelaySendRequest {
-    pub target_code: String,
-    pub data: Vec<u8>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct PickFolderRequest {
-    pub title: String,
-    pub default_path: Option<String>,
-    pub multiple: bool,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct PickFileRequest {
-    pub title: String,
-    pub default_path: Option<String>,
-    pub filters: Vec<FileFilter>,
-    pub multiple: bool,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct FileFilter {
-    pub name: String,
-    pub extensions: Vec<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct ReadDirectoryRequest {
-    pub path: String,
-    pub recursive: bool,
-    pub filter_extensions: Option<Vec<String>>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct ConsoleInfoResponse {
-    pub id: String,
-    pub nome: String,
-    pub core: String,
-    pub extensoes: Vec<String>,
-    pub bios_obrigatorias: Vec<String>,
-    pub jogadores_max: u8,
-}
-
-// ============================================================================
-// Game Management Commands
-// ============================================================================
-
-#[command]
-pub async fn get_games(
-    state: State<'_, AppState>,
-    page: Option<usize>,
-    page_size: Option<usize>,
-    search: Option<String>,
-    platform: Option<String>,
-) -> Result<GameListResponse, String> {
-    let page = page.unwrap_or(1);
-    let page_size = page_size.unwrap_or(50);
-    
-    let all_games = state.game_indexer.escanear()
-        .map_err(|e| format!("Failed to scan games: {}", e))?;
-    
-    // Apply filters
-    let mut filtered: Vec<JogoIndexado> = all_games
-        .into_iter()
-        .filter(|g| {
-            if let Some(ref p) = platform {
-                if g.console != *p { return false; }
-            }
-            if let Some(ref s) = search {
-                if !g.nome.to_lowercase().contains(&s.to_lowercase()) { return false; }
-            }
-            true
-        })
-        .collect();
-    
-    let total = filtered.len();
-    
-    // Paginate
-    let start = (page - 1) * page_size;
-    let end = std::cmp::min(start + page_size, total);
-    let games = if start < total {
-        filtered.drain(start..end).collect()
-    } else {
-        Vec::new()
-    };
-    
-    Ok(GameListResponse { games, total, page, page_size })
-}
-
-#[command]
-pub async fn get_game_details(
-    state: State<'_, AppState>,
-    game_id: String,
-) -> Result<GameDetailsResponse, String> {
-    let all_games = state.game_indexer.escanear()
-        .map_err(|e| format!("Failed to scan games: {}", e))?;
-    
-    let game = all_games
-        .into_iter()
-        .find(|g| g.id == game_id)
-        .ok_or("Game not found")?;
-    
-    // Get available cores for this platform
-    let paths = ArenaPaths::detect();
-    let available_cores = CoreManager::cores_disponiveis(&paths);
-    
-    Ok(GameDetailsResponse {
-        game,
-        available_cores,
-    })
-}
-
-#[command]
-pub async fn scan_games(
-    state: State<'_, AppState>,
-    request: ScanGamesRequest,
-) -> Result<GameListResponse, String> {
-    info!("Scanning games at paths: {:?}", request.paths);
-    
-    let scanned = state.game_indexer.escanear()
-        .map_err(|e| format!("Scan failed: {}", e))?;
-    
-    // Save cache
-    let _ = state.game_indexer.salvar_cache(&scanned);
-    
-    let total = scanned.len();
-    
-    Ok(GameListResponse {
-        games: scanned,
-        total,
-        page: 1,
-        page_size: total,
-    })
-}
-
-#[command]
-pub async fn launch_game(
-    state: State<'_, AppState>,
-    window: Window,
-    request: LaunchGameRequest,
-) -> Result<String, String> {
-    info!("Launching game: {}", request.game_id);
-    
-    let all_games = state.game_indexer.escanear()
-        .map_err(|e| format!("Failed to scan games: {}", e))?;
-    
-    let game = all_games
-        .into_iter()
-        .find(|g| g.id == request.game_id)
-        .ok_or("Game not found")?;
-    
-    // Determine core to use
-    let core = request.core_override.unwrap_or_else(|| {
-        CoreManager::mapear_console_para_core(&game.console).unwrap_or("").to_string()
-    });
-    
-    if core.is_empty() {
-        return Err("No core available for this console".into());
-    }
-    
-    let paths = ArenaPaths::detect();
-    let hardware_score = Detector::detectar();
-    
-    let config = LaunchConfig {
-        core,
-        jogo_path: PathBuf::from(&game.caminho),
-        console: game.console.clone(),
-        hardware_score,
-        jogadores: request.players.unwrap_or(1),
-        controle_config: None,
-    };
-    
-    let handle = Launcher::lancar(config, &paths)
-        .map_err(|e| format!("Failed to launch game: {}", e))?;
-    
-    // Minimize window during gameplay if configured
-    let config_guard = state.config.read().await;
-    let minimize_on_launch = config_guard.graficos
-        .get("minimize_on_launch")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    drop(config_guard);
-    
-    if minimize_on_launch {
+#[command(rename_all = "snake_case")]
+pub async fn launch_game(state: State<'_, AppState>, window: Window, request: LaunchGameRequest) -> Resposta<LaunchResult> {
+    let message = fora(&state, move |s| s.jogar(&request.game_id, None, request.fullscreen)).await?;
+    if state.servicos.config().ui.minimize_on_launch && !state.servicos.pelo_arena() {
         let _ = window.minimize();
     }
-    
-    // Save session to database
-    let _ = state.database.inserir_sessao(
-        &game.id,
-        &game.console,
-        chrono::Utc::now().timestamp(),
-        request.players.unwrap_or(1)
-    );
-    
-    // Emit event
-    state.app_handle.emit("game_started", serde_json::json!({
-        "game_id": game.id,
-        "console": game.console,
-        "pid": handle.id
-    })).ok();
-    
-    Ok(format!("Game launched with PID: {}", handle.id))
+    Ok(LaunchResult { message })
 }
 
-#[command]
-pub async fn get_recent_games(
-    state: State<'_, AppState>,
-    limit: Option<usize>,
-) -> Result<Vec<JogoIndexado>, String> {
-    let all_games = state.game_indexer.escanear()
-        .map_err(|e| format!("Failed to scan games: {}", e))?;
-    
-    let limit = limit.unwrap_or(10);
-    let recent = all_games.into_iter().take(limit).collect();
-    
-    Ok(recent)
+#[command(rename_all = "snake_case")]
+pub async fn stop_game(state: State<'_, AppState>) -> Resposta<()> {
+    state.servicos.fechar_jogo().map_err(|e| e.to_string())
 }
 
-#[command]
-pub async fn get_consoles(_state: State<'_, AppState>) -> Result<Vec<ConsoleInfoResponse>, String> {
-    let consoles = vec![
-        ConsoleInfoResponse { id: "nes".to_string(), nome: "Nintendo Entertainment System".to_string(), core: "nestopia".to_string(), extensoes: vec!["nes".to_string()], bios_obrigatorias: vec![], jogadores_max: 2 },
-        ConsoleInfoResponse { id: "snes".to_string(), nome: "Super Nintendo".to_string(), core: "snes9x".to_string(), extensoes: vec!["sfc".to_string(), "smc".to_string()], bios_obrigatorias: vec![], jogadores_max: 2 },
-        ConsoleInfoResponse { id: "gb".to_string(), nome: "Game Boy".to_string(), core: "gambatte".to_string(), extensoes: vec!["gb".to_string()], bios_obrigatorias: vec![], jogadores_max: 1 },
-        ConsoleInfoResponse { id: "gbc".to_string(), nome: "Game Boy Color".to_string(), core: "gambatte".to_string(), extensoes: vec!["gbc".to_string()], bios_obrigatorias: vec![], jogadores_max: 1 },
-        ConsoleInfoResponse { id: "gba".to_string(), nome: "Game Boy Advance".to_string(), core: "mgba".to_string(), extensoes: vec!["gba".to_string()], bios_obrigatorias: vec![], jogadores_max: 4 },
-        ConsoleInfoResponse { id: "n64".to_string(), nome: "Nintendo 64".to_string(), core: "mupen64plus_next".to_string(), extensoes: vec!["n64".to_string(), "z64".to_string(), "v64".to_string()], bios_obrigatorias: vec![], jogadores_max: 4 },
-        ConsoleInfoResponse { id: "psx".to_string(), nome: "PlayStation".to_string(), core: "beetle_psx".to_string(), extensoes: vec!["iso".to_string(), "bin".to_string(), "cue".to_string(), "chd".to_string()], bios_obrigatorias: vec!["scph1001.bin".to_string()], jogadores_max: 2 },
-        ConsoleInfoResponse { id: "ps2".to_string(), nome: "PlayStation 2".to_string(), core: "pcsx2".to_string(), extensoes: vec!["iso".to_string(), "chd".to_string()], bios_obrigatorias: vec!["SCPH-39001.bin".to_string()], jogadores_max: 2 },
-        ConsoleInfoResponse { id: "saturn".to_string(), nome: "Sega Saturn".to_string(), core: "beetle_saturn".to_string(), extensoes: vec!["iso".to_string(), "chd".to_string()], bios_obrigatorias: vec!["saturn_bios.bin".to_string()], jogadores_max: 2 },
-        ConsoleInfoResponse { id: "dreamcast".to_string(), nome: "Dreamcast".to_string(), core: "flycast".to_string(), extensoes: vec!["gdi".to_string(), "chd".to_string()], bios_obrigatorias: vec!["dc_boot.bin".to_string(), "dc_flash.bin".to_string()], jogadores_max: 4 },
-        ConsoleInfoResponse { id: "3do".to_string(), nome: "3DO".to_string(), core: "opera".to_string(), extensoes: vec!["iso".to_string(), "chd".to_string()], bios_obrigatorias: vec!["fz10_rom.bin".to_string()], jogadores_max: 2 },
-        ConsoleInfoResponse { id: "atari2600".to_string(), nome: "Atari 2600".to_string(), core: "stella".to_string(), extensoes: vec!["a26".to_string()], bios_obrigatorias: vec![], jogadores_max: 2 },
-        ConsoleInfoResponse { id: "lynx".to_string(), nome: "Atari Lynx".to_string(), core: "handy".to_string(), extensoes: vec!["lnx".to_string()], bios_obrigatorias: vec![], jogadores_max: 2 },
-        ConsoleInfoResponse { id: "ngp".to_string(), nome: "Neo Geo Pocket".to_string(), core: "race".to_string(), extensoes: vec!["ngp".to_string(), "ngc".to_string()], bios_obrigatorias: vec![], jogadores_max: 2 },
-        ConsoleInfoResponse { id: "pce".to_string(), nome: "PC Engine".to_string(), core: "beetle_pce_fast".to_string(), extensoes: vec!["pce".to_string(), "sgx".to_string()], bios_obrigatorias: vec![], jogadores_max: 2 },
-        ConsoleInfoResponse { id: "wswan".to_string(), nome: "WonderSwan".to_string(), core: "beetle_wswan".to_string(), extensoes: vec!["ws".to_string(), "wsc".to_string()], bios_obrigatorias: vec![], jogadores_max: 1 },
-        ConsoleInfoResponse { id: "vectrex".to_string(), nome: "Vectrex".to_string(), core: "vecx".to_string(), extensoes: vec!["vec".to_string()], bios_obrigatorias: vec![], jogadores_max: 1 },
-    ];
-    Ok(consoles)
+// ---- Emuladores ----
+
+#[command(rename_all = "snake_case")]
+pub fn get_available_cores(state: State<'_, AppState>) -> Vec<String> {
+    state.servicos.nucleos()
 }
 
-// ============================================================================
-// Emulator Management Commands
-// ============================================================================
-
-#[command]
-pub async fn get_available_cores(_state: State<'_, AppState>) -> Result<Vec<String>, String> {
-    let paths = ArenaPaths::detect();
-    let cores = CoreManager::cores_disponiveis(&paths);
-    Ok(cores)
+#[command(rename_all = "snake_case")]
+pub fn get_bios_status(state: State<'_, AppState>, console: String) -> serde_json::Value {
+    serde_json::to_value(state.servicos.bios(&console)).unwrap_or_default()
 }
 
-#[command]
-pub async fn get_bios_status(_state: State<'_, AppState>, console: String) -> Result<Value, String> {
-    let paths = ArenaPaths::detect();
-    let status = arena_emulator::BiosManager::verificar_bios(&console, &paths);
-    Ok(serde_json::to_value(status).unwrap_or(Value::Null))
+/// Baixa o núcleo do console do buildbot oficial do libretro (só com internet, e só quando a pessoa pede).
+#[command(rename_all = "snake_case")]
+pub async fn download_core(state: State<'_, AppState>, platform: String) -> Resposta<String> {
+    let console = consoles::por_id(&platform).ok_or("console desconhecido")?;
+    let nucleo = console.nucleos.first().ok_or("este console abre por emulador de fora, sem núcleo")?.clone();
+    let (sistema, extensao) = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "x86_64") => ("windows/x86_64", "dll"),
+        ("linux", "x86_64") => ("linux/x86_64", "so"),
+        ("linux", "aarch64") => ("linux/armhf", "so"),
+        _ => return Err("baixe o núcleo pelo próprio RetroArch neste sistema".into()),
+    };
+    let endereco = format!("https://buildbot.libretro.com/nightly/{sistema}/latest/{nucleo}_libretro.{extensao}.zip");
+    let resposta = reqwest::get(&endereco).await.map_err(|e| format!("sem internet? {e}"))?;
+    if !resposta.status().is_success() {
+        return Err(format!("o libretro não tem {nucleo} para este sistema ({})", resposta.status()));
+    }
+    let bytes = resposta.bytes().await.map_err(|e| e.to_string())?;
+    let pasta = state.servicos.paths.retroarch.join("cores");
+    // Só o arquivo do núcleo, pelo nome, e nunca fora da pasta.
+    let nome = format!("{nucleo}_libretro.{extensao}");
+    tauri::async_runtime::spawn_blocking(move || -> Resposta<()> {
+        std::fs::create_dir_all(&pasta).map_err(|e| e.to_string())?;
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
+        let mut arquivo = zip.by_name(&nome).map_err(|_| format!("{nome} não veio no pacote"))?;
+        let temporario = pasta.join(format!("{nome}.baixando"));
+        let mut saida = std::fs::File::create(&temporario).map_err(|e| e.to_string())?;
+        std::io::copy(&mut arquivo, &mut saida).map_err(|e| e.to_string())?;
+        std::fs::rename(&temporario, pasta.join(&nome)).map_err(|e| e.to_string())
+    }).await.map_err(|e| e.to_string())??;
+    Ok(nucleo)
 }
 
-// ============================================================================
-// Settings Commands
-// ============================================================================
+// ---- Configurações ----
 
-#[command]
-pub async fn get_settings(state: State<'_, AppState>) -> Result<SettingsResponse, String> {
-    let config = state.config.read().await;
-    let config_value = serde_json::to_value(&*config).unwrap_or(Value::Null);
-    drop(config);
-    
-    let hardware = Detector::info_completa();
-    let hardware_value = serde_json::json!({
-        "score": hardware.score,
-        "max_score": 5,
-        "perfil": hardware.perfil_grafico(),
-        "cpu_cores": hardware.cpu_cores,
-        "ram_mb": hardware.ram_mb,
-        "gpu_vram_mb": hardware.gpu_vram_mb,
-        "gpu_name": hardware.gpu_name,
-    });
-    
-    Ok(SettingsResponse { config: config_value, hardware: hardware_value })
+#[derive(Debug, Serialize)]
+pub struct SettingsResponse {
+    pub config: Config,
+    pub hardware: HardwareInfo,
+    pub arena: serde_json::Value,
 }
 
-#[command]
-pub async fn update_settings(
-    state: State<'_, AppState>,
-    request: UpdateSettingsRequest,
-) -> Result<(), String> {
-    let mut config = state.config.write().await;
-    *config = serde_json::from_value(request.config).unwrap_or_default();
-    let paths = ArenaPaths::detect();
-    config.salvar(&paths).map_err(|e| format!("Failed to save config: {}", e))?;
-    
-    // Emit event
-    state.app_handle.emit("config_changed", serde_json::json!({"status": "saved"})).ok();
-    
+#[command(rename_all = "snake_case")]
+pub async fn get_settings(state: State<'_, AppState>) -> Resposta<SettingsResponse> {
+    fora(&state, |s| Ok(SettingsResponse {
+        config: s.config(),
+        hardware: s.hardware(),
+        arena: serde_json::json!({"situacao": s.situacao_do_arena(), "em_uso": s.pelo_arena(), "na_pasta": s.paths.na_pasta_do_arena()}),
+    })).await
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateSettingsRequest {
+    pub config: Config,
+}
+
+#[command(rename_all = "snake_case")]
+pub async fn update_settings(state: State<'_, AppState>, request: UpdateSettingsRequest) -> Resposta<()> {
+    fora(&state, move |s| s.salvar_config(request.config)).await
+}
+
+#[command(rename_all = "snake_case")]
+pub async fn get_hardware_info(state: State<'_, AppState>) -> Resposta<HardwareInfo> {
+    fora(&state, |s| Ok(s.hardware())).await
+}
+
+#[command(rename_all = "snake_case")]
+pub async fn backup_data(state: State<'_, AppState>) -> Resposta<String> {
+    fora(&state, |s| s.backup()).await
+}
+
+#[command(rename_all = "snake_case")]
+pub async fn reset_settings(state: State<'_, AppState>) -> Resposta<String> {
+    fora(&state, |s| s.configuracao_de_fabrica()).await
+}
+
+#[command(rename_all = "snake_case")]
+pub async fn clear_database(state: State<'_, AppState>) -> Resposta<String> {
+    fora(&state, |s| s.limpar_banco()).await
+}
+
+// ---- Partidas em rede ----
+
+#[derive(Debug, Deserialize)]
+pub struct CreateSessionRequest {
+    pub game_id: String,
+    pub max_players: u8,
+}
+
+#[command(rename_all = "snake_case")]
+pub async fn create_relay_session(state: State<'_, AppState>, request: CreateSessionRequest) -> Resposta<Sessao> {
+    state.servicos.criar_sala(&request.game_id, request.max_players).await.map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct JoinSessionRequest {
+    pub session_code: String,
+    pub game_id: String,
+}
+
+#[command(rename_all = "snake_case")]
+pub async fn join_relay_session(state: State<'_, AppState>, request: JoinSessionRequest) -> Resposta<Sessao> {
+    state.servicos.entrar_na_sala(&request.session_code, &request.game_id).await.map_err(|e| e.to_string())
+}
+
+#[command(rename_all = "snake_case")]
+pub async fn leave_relay_session(state: State<'_, AppState>) -> Resposta<()> {
+    state.servicos.sair_da_sala().await;
     Ok(())
 }
 
-#[command]
-pub async fn get_hardware_info(_state: State<'_, AppState>) -> Result<Value, String> {
-    let info = Detector::info_completa();
+#[command(rename_all = "snake_case")]
+pub fn get_relay_session(state: State<'_, AppState>) -> Option<Sessao> {
+    state.servicos.sessao()
+}
+
+#[command(rename_all = "snake_case")]
+pub async fn test_network(state: State<'_, AppState>) -> Resposta<serde_json::Value> {
+    let config = state.servicos.config();
+    let nat = arena_network::NatTraversal::new(&config.network.stun_servers).await.map_err(|e| e.to_string())?;
+    let (tipo, publico) = nat.detectar_tipo_nat().await;
     Ok(serde_json::json!({
-        "score": info.score,
-        "max_score": 5,
-        "perfil": info.perfil_grafico(),
-        "cpu_cores": info.cpu_cores,
-        "cpu_threads": info.cpu_threads,
-        "cpu_freq_mhz": info.cpu_freq_mhz,
-        "cpu_brand": info.cpu_brand,
-        "ram_mb": info.ram_mb,
-        "ram_available_mb": info.ram_available_mb,
-        "gpu_vram_mb": info.gpu_vram_mb,
-        "gpu_name": info.gpu_name,
-        "os_name": info.os_name,
-        "os_version": info.os_version,
+        "nat": tipo,
+        "public_address": publico.map(|p| p.ip().to_string()),
+        "lan_code": arena_network::codigo::endereco_local().map(arena_network::codigo::do_endereco),
     }))
 }
 
-// ============================================================================
-// Netplay Commands
-// ============================================================================
+// ---- Sistema ----
 
-#[command]
-pub async fn connect_relay(
-    state: State<'_, AppState>,
-    request: RelayConnectRequest,
-) -> Result<String, String> {
-    let mut relay_guard = state.relay_client.lock().await;
-    
-    let client = RelayClient::conectar(&request.server, request.code)
-        .await
-        .map_err(|e| format!("Failed to connect to relay: {}", e))?;
-    
-    let my_code = client.meu_codigo().to_string();
-    *relay_guard = Some(client);
-    
-    Ok(my_code)
+#[command(rename_all = "snake_case")]
+pub async fn open_external(app: AppHandle, url: String) -> Resposta<()> {
+    // Só páginas da internet: nada de arquivo ou programa por este caminho.
+    if !url.starts_with("https://") {
+        return Err("só endereços https".into());
+    }
+    tauri_plugin_opener::OpenerExt::opener(&app).open_url(url, None::<&str>).map_err(|e| e.to_string())
 }
 
-#[command]
-pub async fn connect_relay_to(
-    state: State<'_, AppState>,
-    request: RelayConnectToRequest,
-) -> Result<(), String> {
-    let relay_guard = state.relay_client.lock().await;
-    if let Some(client) = relay_guard.as_ref() {
-        client.conectar_a(&request.target_code)
-            .await
-            .map_err(|e| format!("Failed to connect to peer: {}", e))?;
-        Ok(())
+#[command(rename_all = "snake_case")]
+pub async fn show_notification(app_handle: AppHandle, title: String, body: String) -> Resposta<()> {
+    app_handle.notification().builder().title(title).body(body).show().map_err(|e| e.to_string())
+}
+
+#[command(rename_all = "snake_case")]
+pub async fn is_fullscreen(window: Window) -> Resposta<bool> {
+    window.is_fullscreen().map_err(|e| e.to_string())
+}
+
+#[command(rename_all = "snake_case")]
+pub async fn toggle_fullscreen(window: Window) -> Resposta<()> {
+    let agora = window.is_fullscreen().unwrap_or(false);
+    window.set_fullscreen(!agora).map_err(|e| e.to_string())
+}
+
+#[command(rename_all = "snake_case")]
+pub async fn copy_to_clipboard(app_handle: AppHandle, text: String) -> Resposta<()> {
+    let clipboard = app_handle.state::<tauri_plugin_clipboard::Clipboard>();
+    clipboard.write_text(text).map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PickFolderRequest {
+    pub title: String,
+    #[serde(default)]
+    pub multiple: bool,
+}
+
+#[command(rename_all = "snake_case")]
+pub async fn pick_folder(app_handle: AppHandle, request: PickFolderRequest) -> Resposta<Vec<String>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let dialogo = app_handle.dialog().file().set_title(request.title);
+    if request.multiple {
+        dialogo.pick_folders(move |r| { let _ = tx.send(r.unwrap_or_default().into_iter().map(|p| p.to_string()).collect()); });
     } else {
-        Err("Not connected to relay server".into())
+        dialogo.pick_folder(move |r| { let _ = tx.send(r.into_iter().map(|p| p.to_string()).collect()); });
     }
+    // Esperar sem segurar uma thread (o recv da 0.1 travava a janela enquanto a caixa estava aberta).
+    rx.await.map_err(|e| e.to_string())
 }
 
-#[command]
-pub async fn send_relay_data(
-    state: State<'_, AppState>,
-    request: RelaySendRequest,
-) -> Result<(), String> {
-    let relay_guard = state.relay_client.lock().await;
-    if let Some(client) = relay_guard.as_ref() {
-        client.enviar_dados(&request.target_code, request.data)
-            .await
-            .map_err(|e| format!("Failed to send data: {}", e))?;
-        Ok(())
-    } else {
-        Err("Not connected to relay server".into())
-    }
+#[derive(Debug, Deserialize)]
+pub struct PickFileRequest {
+    pub title: String,
 }
 
-#[command]
-pub async fn get_relay_events(state: State<'_, AppState>) -> Result<Vec<RelayMessage>, String> {
-    let mut relay_guard = state.relay_client.lock().await;
-    if let Some(client) = relay_guard.as_mut() {
-        let mut events = Vec::new();
-        // Try to get up to 10 events without blocking
-        for _ in 0..10 {
-            if let Ok(event) = tokio::time::timeout(
-                std::time::Duration::from_millis(10),
-                client.proximo_evento()
-            ).await {
-                if let Some(e) = event {
-                    events.push(e);
-                } else {
-                    break;
-                }
-            } else {
-                break;
-            }
-        }
-        Ok(events)
-    } else {
-        Err("Not connected to relay server".into())
-    }
-}
-
-// ============================================================================
-// System Commands
-// ============================================================================
-
-#[command]
-pub async fn open_external(url: String) -> Result<(), String> {
-    tauri_plugin_opener::open_url(&url, None::<&str>)
-        .map_err(|e| format!("Failed to open URL: {}", e))?;
-    Ok(())
-}
-
-#[command]
-pub async fn show_notification(
-    app_handle: AppHandle,
-    title: String,
-    body: String,
-) -> Result<(), String> {
-    app_handle
-        .notification()
-        .builder()
-        .title(title)
-        .body(body)
-        .show()
-        .map_err(|e| format!("Failed to show notification: {}", e))?;
-    Ok(())
-}
-
-#[command]
-pub async fn minimize_window(window: Window) -> Result<(), String> {
-    window.minimize().map_err(|e| format!("Failed to minimize: {}", e))?;
-    Ok(())
-}
-
-#[command]
-pub async fn maximize_window(window: Window) -> Result<(), String> {
-    if window.is_maximized().unwrap_or(false) {
-        window.unmaximize().map_err(|e| format!("Failed to unmaximize: {}", e))?;
-    } else {
-        window.maximize().map_err(|e| format!("Failed to maximize: {}", e))?;
-    }
-    Ok(())
-}
-
-#[command]
-pub async fn close_window(window: Window) -> Result<(), String> {
-    window.close().map_err(|e| format!("Failed to close: {}", e))?;
-    Ok(())
-}
-
-#[command]
-pub async fn is_fullscreen(window: Window) -> Result<bool, String> {
-    Ok(window.is_fullscreen().unwrap_or(false))
-}
-
-#[command]
-pub async fn toggle_fullscreen(window: Window) -> Result<(), String> {
-    if window.is_fullscreen().unwrap_or(false) {
-        window.set_fullscreen(false).map_err(|e| format!("Failed to exit fullscreen: {}", e))?;
-    } else {
-        window.set_fullscreen(true).map_err(|e| format!("Failed to enter fullscreen: {}", e))?;
-    }
-    Ok(())
-}
-
-#[command]
-pub async fn copy_to_clipboard(app_handle: AppHandle, text: String) -> Result<(), String> {
-    let clipboard: tauri::State<'_, tauri_plugin_clipboard::Clipboard> = app_handle.state();
-    clipboard.write_text(text)
-        .map_err(|e| format!("Failed to copy to clipboard: {}", e))?;
-    Ok(())
-}
-
-// ============================================================================
-// File Operations Commands (using callback-based dialog API)
-// ============================================================================
-
-#[command]
-pub async fn pick_folder(
-    app_handle: AppHandle,
-    request: PickFolderRequest,
-) -> Result<Vec<String>, String> {
-    use std::sync::mpsc;
-    
-    let (tx, rx) = mpsc::channel();
-    let title = request.title.clone();
-    
-    app_handle.dialog().file().set_title(title).pick_folders(move |result| {
-        let paths = match result {
-            Some(paths) => paths.into_iter().map(|p| p.to_string()).collect(),
-            None => Vec::new(),
-        };
-        let _ = tx.send(paths);
-    });
-    
-    rx.recv().map_err(|e| format!("Dialog failed: {}", e))
-}
-
-#[command]
-pub async fn pick_file(
-    app_handle: AppHandle,
-    request: PickFileRequest,
-) -> Result<Vec<String>, String> {
-    use std::sync::mpsc;
-    
-    let (tx, rx) = mpsc::channel();
-    let title = request.title.clone();
-    let multiple = request.multiple;
-    
-    let mut dialog = app_handle.dialog().file().set_title(title);
-    for filter in request.filters {
-        let extensions: Vec<&str> = filter.extensions.iter().map(|s| s.as_str()).collect();
-        dialog = dialog.add_filter(filter.name, &extensions);
-    }
-    
-    if multiple {
-        dialog.pick_files(move |result| {
-            let paths = match result {
-                Some(paths) => paths.into_iter().map(|p| p.to_string()).collect(),
-                None => Vec::new(),
-            };
-            let _ = tx.send(paths);
-        });
-    } else {
-        dialog.pick_file(move |result| {
-            let paths = match result {
-                Some(path) => vec![path.to_string()],
-                None => Vec::new(),
-            };
-            let _ = tx.send(paths);
-        });
-    }
-    
-    rx.recv().map_err(|e| format!("Dialog failed: {}", e))
-}
-
-#[command]
-pub async fn read_directory(
-    _state: State<'_, AppState>,
-    request: ReadDirectoryRequest,
-) -> Result<Vec<String>, String> {
-    use walkdir::WalkDir;
-    
-    let path = PathBuf::from(&request.path);
-    if !path.exists() {
-        return Err("Path does not exist".into());
-    }
-    
-    let mut entries = Vec::new();
-    let walker = if request.recursive {
-        WalkDir::new(&path).into_iter()
-    } else {
-        WalkDir::new(&path).max_depth(1).into_iter()
-    };
-    
-    for entry in walker.filter_map(|e| e.ok()) {
-        if entry.file_type().is_file() {
-            let path_str = entry.path().to_string_lossy().to_string();
-            
-            if let Some(ref filters) = request.filter_extensions {
-                let ext = entry.path().extension()
-                    .and_then(|e| e.to_str())
-                    .unwrap_or("");
-                if !filters.iter().any(|f| f.eq_ignore_ascii_case(ext)) {
-                    continue;
-                }
-            }
-            
-            entries.push(path_str);
-        }
-    }
-    
-    Ok(entries)
-}
-
-// ============================================================================
-// Database / Session Commands
-// ============================================================================
-
-#[command]
-pub async fn get_sessions(
-    state: State<'_, AppState>,
-    limit: Option<usize>,
-) -> Result<Vec<Value>, String> {
-    let limit = limit.unwrap_or(50);
-    let sessions = state.database.listar_sessoes(limit)
-        .map_err(|e| format!("Failed to get sessions: {}", e))?;
-    Ok(sessions)
-}
-
-#[command]
-pub async fn get_collection(
-    state: State<'_, AppState>,
-    console: Option<String>,
-) -> Result<Vec<Value>, String> {
-    let jogos = state.database.listar_acervo(console.as_deref())
-        .map_err(|e| format!("Failed to get collection: {}", e))?;
-    Ok(jogos)
-}
-
-// ============================================================================
-// Organize Commands
-// ============================================================================
-
-#[command]
-pub async fn organize_games(_state: State<'_, AppState>) -> Result<(), String> {
-    let paths = ArenaPaths::detect();
-    arena_games::Organizador::organizar(&paths.jogos)
-        .map_err(|e| format!("Failed to organize games: {}", e))?;
-    Ok(())
+#[command(rename_all = "snake_case")]
+pub async fn install_bios(state: State<'_, AppState>, app_handle: AppHandle, console: String, request: PickFileRequest)
+    -> Resposta<Option<String>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app_handle.dialog().file().set_title(request.title).pick_file(move |r| { let _ = tx.send(r); });
+    let Some(arquivo) = rx.await.map_err(|e| e.to_string())? else { return Ok(None) };
+    let caminho = arquivo.into_path().map_err(|e| e.to_string())?;
+    fora(&state, move |s| arena_emulator::BiosManager::instalar_bios(&console, &caminho, &s.paths)).await.map(Some)
 }

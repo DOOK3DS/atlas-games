@@ -60,7 +60,7 @@ async fn main() -> ExitCode {
                     }
                     Err(e) => falhar(e),
                 },
-                Some("jogar") => match argumentos.get(1).map(|id| servicos.jogar(id, None)) {
+                Some("jogar") => match argumentos.get(1).map(|id| servicos.jogar(id, None, None)) {
                     Some(Ok(aviso)) => { println!("{aviso}"); ExitCode::SUCCESS }
                     Some(Err(e)) => falhar(e),
                     None => falhar("diga o id do jogo (arena jogos mostra)"),

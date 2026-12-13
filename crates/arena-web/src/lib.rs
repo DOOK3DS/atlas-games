@@ -81,10 +81,12 @@ async fn capa(State(s): Estado, Path(id): Path<String>) -> Response {
 #[derive(Deserialize)]
 struct Jogar {
     game_id: String,
+    #[serde(default)]
+    fullscreen: Option<bool>,
 }
 
 async fn jogar(State(s): Estado, Json(pedido): Json<Jogar>) -> Resposta {
-    let aviso = bloqueante(s, move |s| s.jogar(&pedido.game_id, None)).await?;
+    let aviso = bloqueante(s, move |s| s.jogar(&pedido.game_id, None, pedido.fullscreen)).await?;
     em_json(json!({"ok": true, "aviso": aviso}))
 }
 

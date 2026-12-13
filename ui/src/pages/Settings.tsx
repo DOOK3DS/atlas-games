@@ -2,13 +2,25 @@ import { useEffect, useState } from 'react';
 import { 
   FolderPlus, Trash2, Save, RefreshCw, Download, 
   Monitor, Cpu, Shield,
-  Palette, Moon, Sun,
+  Palette,
   Gamepad2, Users, Cog, Database,
 } from 'lucide-react';
 import { useStore } from '@/stores/useStore';
 import { invoke } from '@tauri-apps/api/core';
 import { useToast } from '@/components/ui/Toaster';
 import { PLATFORMS } from '@/types';
+import type { ConsoleInfo, ShaderInfo } from '@/types';
+
+// Os mesmos filtros do Rust (crates/arena-emulator/src/graphics.rs).
+const SHADERS: ShaderInfo[] = [
+  { id: 'none', nome: 'Nenhum' },
+  { id: 'pixel-perfect', nome: 'Pixel Perfect (escala inteira)' },
+  { id: 'fsr', nome: 'FSR' },
+  { id: 'catmull-rom', nome: 'Catmull-Rom' },
+  { id: 'crt-leve', nome: 'CRT leve' },
+  { id: 'crt-geom', nome: 'CRT Geom' },
+  { id: 'crt-royale', nome: 'CRT Royale (pesado)' },
+];
 
 export function Settings() {
   const { config, hardware, loadConfig } = useStore();
@@ -18,6 +30,10 @@ export function Settings() {
   const [activeSection, setActiveSection] = useState<string>('library');
   const [scanning, setScanning] = useState(false);
   const [testingNetplay, setTestingNetplay] = useState(false);
+  const [netResult, setNetResult] = useState<string | null>(null);
+  const [consoles, setConsoles] = useState<ConsoleInfo[]>([]);
+  const [installedCores, setInstalledCores] = useState<string[]>([]);
+  const [arenaInUse, setArenaInUse] = useState(false);
 
   useEffect(() => {
     if (config) setLocalConfig({ ...config });
@@ -25,13 +41,17 @@ export function Settings() {
 
   useEffect(() => {
     loadConfig();
+    // Os cores de verdade de cada console vêm do catálogo do Rust (a 0.1 mostrava nomes que não existem no libretro).
+    invoke<ConsoleInfo[]>('get_consoles').then(setConsoles).catch(() => {});
+    invoke<string[]>('get_available_cores').then(setInstalledCores).catch(() => {});
+    invoke<{ arena: { em_uso: boolean } }>('get_settings').then(r => setArenaInUse(r.arena?.em_uso ?? false)).catch(() => {});
   }, [loadConfig]);
 
   const sections = [
     { id: 'library', label: 'Biblioteca', icon: Gamepad2, desc: 'Pastas de jogos, escaneamento e organização' },
     { id: 'emulators', label: 'Emuladores', icon: Cpu, desc: 'Cores, emuladores e configurações por plataforma' },
     { id: 'video', label: 'Vídeo & Shaders', icon: Monitor, desc: 'Resolução, shaders, upscaling e perfis de hardware' },
-    { id: 'network', label: 'Netplay', icon: Users, desc: 'Relay, STUN, UPnP e configurações multiplayer' },
+    { id: 'network', label: 'Netplay', icon: Users, desc: 'Seu nome, servidor de partidas e STUN' },
     { id: 'ui', label: 'Interface', icon: Palette, desc: 'Tema, idioma, comportamento da janela' },
     { id: 'advanced', label: 'Avançado', icon: Cog, desc: 'Logs, cache, backup e restaurar' },
   ];
@@ -55,6 +75,7 @@ export function Settings() {
       const paths = await invoke<string[]>('pick_folder', { 
         request: { title: 'Selecionar pasta de jogos', multiple: true } 
       });
+      if (paths.length === 0) return;
       if (localConfig) {
         const newPaths = [...new Set([...localConfig.games.library_paths, ...paths])];
         setLocalConfig({ ...localConfig, games: { ...localConfig.games, library_paths: newPaths } });
@@ -77,8 +98,9 @@ export function Settings() {
   const handleScanLibrary = async () => {
     setScanning(true);
     try {
-      await invoke('scan_games', { request: { paths: localConfig?.games.library_paths || [], recursive: true, force_refresh: false } });
-      success('Biblioteca escaneada');
+      const found = await invoke<number>('scan_games', { request: { paths: localConfig?.games.library_paths || [] } });
+      success('Biblioteca escaneada', `${found} jogo(s) encontrado(s).`);
+      loadConfig();
     } catch (e) {
       showError('Erro ao escanear', String(e));
     } finally {
@@ -89,12 +111,24 @@ export function Settings() {
   const handleTestNetplay = async () => {
     setTestingNetplay(true);
     try {
-      // TODO: Implement relay connection test
-      success('Teste de conectividade OK');
+      const r = await invoke<{ nat: string; public_address: string | null; lan_code: string | null }>('test_network');
+      const texto = `Rede: ${r.nat}. Endereço na internet: ${r.public_address ?? 'não descoberto'}. Código na rede local: ${r.lan_code ?? 'sem rede local'}.`;
+      setNetResult(texto);
+      success('Teste de conectividade concluído', texto);
     } catch (e) {
       showError('Falha no teste', String(e));
     } finally {
       setTestingNetplay(false);
+    }
+  };
+
+  const runAction = async (command: string, title: string, reload = false) => {
+    try {
+      const where = await invoke<string>(command);
+      success(title, `Cópia em ${where}`);
+      if (reload) loadConfig();
+    } catch (e) {
+      showError('Erro', String(e));
     }
   };
 
@@ -212,7 +246,21 @@ export function Settings() {
                         onChange={(e) => setLocalConfig({ ...localConfig!, games: { ...localConfig!.games, show_hidden: e.target.checked } })}
                         className="w-4 h-4 rounded border-arena-border bg-arena-bgSecondary text-arena-accent focus:ring-arena-accent"
                       />
-                      <span className="text-arena-text">Mostrar arquivos ocultos</span>
+                      <span className="text-arena-text">Mostrar jogos escondidos</span>
+                    </label>
+                    <label className="flex items-center gap-3 cursor-pointer md:col-span-2">
+                      <input
+                        type="checkbox"
+                        checked={localConfig.games.use_arena}
+                        onChange={(e) => setLocalConfig({ ...localConfig!, games: { ...localConfig!.games, use_arena: e.target.checked } })}
+                        className="w-4 h-4 rounded border-arena-border bg-arena-bgSecondary text-arena-accent focus:ring-arena-accent"
+                      />
+                      <span className="text-arena-text">
+                        Com o ARENA aberto neste computador, usar a biblioteca e o Jogar do ARENA
+                        <span className="block text-sm text-arena-textMuted">
+                          {arenaInUse ? 'O ARENA está aberto: a biblioteca abaixo é a dele.' : 'O ARENA não está aberto agora: o Atlas usa as pastas acima.'}
+                        </span>
+                      </span>
                     </label>
                   </div>
                 </div>
@@ -288,7 +336,9 @@ export function Settings() {
                       </thead>
                       <tbody>
                         {PLATFORMS.map(platform => {
-                          const platformConfig = localConfig.emulator.platforms[platform.id] || {};
+                          const platformConfig = localConfig.emulator.platforms[platform.id] || { emulator: 'auto', core: '', fullscreen: true };
+                          const catalog = consoles.find(c => c.id === platform.id);
+                          const cores = catalog?.nucleos ?? [];
                           return (
                             <tr key={platform.id} className="border-b border-arena-border/50 hover:bg-arena-bgTerritory/50">
                               <td className="py-3 pr-4 flex items-center gap-2">
@@ -322,7 +372,9 @@ export function Settings() {
                                   className="input text-sm py-1"
                                 >
                                   <option value="auto">Auto</option>
-                                  {platform.cores.map(core => <option key={core} value={core}>{core}</option>)}
+                                  {cores.map(core => (
+                                    <option key={core} value={core}>{core}{installedCores.includes(core) ? ' ✓' : ''}</option>
+                                  ))}
                                 </select>
                               </td>
                               <td className="py-3 pr-4">
@@ -340,12 +392,13 @@ export function Settings() {
                                 </label>
                               </td>
                               <td className="py-3">
-                                <button className="btn-secondary text-sm gap-1" onClick={async () => {
+                                <button className="btn-secondary text-sm gap-1" disabled={cores.length === 0} title={cores.length === 0 ? 'Este console abre por um emulador de fora do RetroArch' : undefined} onClick={async () => {
                                   try {
-                                    await invoke('download_core', { platform: platform.id, core_name: platform.best_emulator });
-                                    success(`Core ${platform.best_emulator} baixado para ${platform.short_name}`);
+                                    const core = await invoke<string>('download_core', { platform: platform.id });
+                                    success(`Core ${core} baixado para ${platform.short_name}`);
+                                    setInstalledCores(await invoke<string[]>('get_available_cores'));
                                   } catch (e) {
-                                    showError('Erro', String(e));
+                                    showError('Erro ao baixar', String(e));
                                   }
                                 }}>
                                   <Download className="w-3 h-3" />
@@ -399,15 +452,6 @@ export function Settings() {
                     <label className="flex items-center gap-3 cursor-pointer">
                       <input
                         type="checkbox"
-                        checked={localConfig.hardware.shader_preload}
-                        onChange={(e) => setLocalConfig({ ...localConfig!, hardware: { ...localConfig!.hardware, shader_preload: e.target.checked } })}
-                        className="w-4 h-4 rounded border-arena-border bg-arena-bgSecondary text-arena-accent focus:ring-arena-accent"
-                      />
-                      <span className="text-arena-text">Pré-carregar shaders na inicialização</span>
-                    </label>
-                    <label className="flex items-center gap-3 cursor-pointer">
-                      <input
-                        type="checkbox"
                         checked={localConfig.hardware.auto_detect}
                         onChange={(e) => setLocalConfig({ ...localConfig!, hardware: { ...localConfig!.hardware, auto_detect: e.target.checked } })}
                         className="w-4 h-4 rounded border-arena-border bg-arena-bgSecondary text-arena-accent focus:ring-arena-accent"
@@ -415,29 +459,17 @@ export function Settings() {
                       <span className="text-arena-text">Detecção automática de hardware</span>
                     </label>
                   </div>
-                  <div className="mt-4 grid md:grid-cols-3 gap-4">
-                    <select className="input">
-                      <option>Shader CRT: Auto (por hardware)</option>
-                      <option>CRT PVM (Alto)</option>
-                      <option>CRT Consumer (Médio)</option>
-                      <option>Pixel Perfect (Baixo)</option>
-                      <option>Nenhum</option>
+                  <div className="mt-4 max-w-md">
+                    <label className="block text-sm font-medium text-arena-textSecondary mb-1">Shader de todos os jogos</label>
+                    <select
+                      className="input"
+                      value={localConfig.hardware.shader}
+                      onChange={(e) => setLocalConfig({ ...localConfig!, hardware: { ...localConfig!.hardware, shader: e.target.value } })}
+                    >
+                      <option value="auto">Automático (pela nota do computador)</option>
+                      {SHADERS.map(s => <option key={s.id} value={s.id}>{s.nome}</option>)}
                     </select>
-                    <select className="input">
-                      <option>Upscaling: FSR (Recomendado)</option>
-                      <option>RCAS</option>
-                      <option>Catmull-Rom</option>
-                      <option>Anime4K</option>
-                      <option>SGSR</option>
-                      <option>Nenhum (Integer Scaling)</option>
-                    </select>
-                    <select className="input">
-                      <option>Resolução: Nativa do jogo</option>
-                      <option>720p</option>
-                      <option>1080p</option>
-                      <option>1440p</option>
-                      <option>4K</option>
-                    </select>
+                    <p className="text-arena-textMuted text-sm mt-2">Cada jogo pode ter o seu, na aba Configurações da página do jogo.</p>
                   </div>
                 </div>
               </div>
@@ -446,17 +478,28 @@ export function Settings() {
             {activeSection === 'network' && (
               <div className="space-y-6">
                 <div className="card p-6">
-                  <h2 className="text-lg font-semibold text-arena-text mb-4">Servidor Relay</h2>
+                  <h2 className="text-lg font-semibold text-arena-text mb-4">Partidas</h2>
                   <div className="grid md:grid-cols-2 gap-4">
                     <div>
-                      <label className="block text-sm font-medium text-arena-textSecondary mb-1">URL do Relay</label>
+                      <label className="block text-sm font-medium text-arena-textSecondary mb-1">Seu nome nas partidas</label>
                       <input
-                        type="url"
+                        type="text"
+                        value={localConfig.network.player_name}
+                        maxLength={20}
+                        onChange={(e) => setLocalConfig({ ...localConfig!, network: { ...localConfig!.network, player_name: e.target.value } })}
+                        className="input"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium text-arena-textSecondary mb-1">Servidor de partidas (vazio: só rede local)</label>
+                      <input
+                        type="text"
                         value={localConfig.network.relay_url}
                         onChange={(e) => setLocalConfig({ ...localConfig!, network: { ...localConfig!.network, relay_url: e.target.value } })}
-                        className="input"
-                        placeholder="wss://relay.arena.example.com"
+                        className="input font-mono"
+                        placeholder="192.168.0.10:3478"
                       />
+                      <p className="text-arena-textMuted text-xs mt-1">Um computador da turma roda <code>atlas relay</code> e os outros põem o endereço dele aqui.</p>
                     </div>
                     <div>
                       <label className="block text-sm font-medium text-arena-textSecondary mb-1">Servidores STUN</label>
@@ -471,38 +514,15 @@ export function Settings() {
                 </div>
 
                 <div className="card p-6">
-                  <h2 className="text-lg font-semibold text-arena-text mb-4">NAT Traversal</h2>
-                  <div className="grid md:grid-cols-2 gap-4">
-                    <label className="flex items-center gap-3 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={localConfig.network.enable_upnp}
-                        onChange={(e) => setLocalConfig({ ...localConfig!, network: { ...localConfig!.network, enable_upnp: e.target.checked } })}
-                        className="w-4 h-4 rounded border-arena-border bg-arena-bgSecondary text-arena-accent focus:ring-arena-accent"
-                      />
-                      <span className="text-arena-text">Habilitar UPnP</span>
-                    </label>
-                    <label className="flex items-center gap-3 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={localConfig.network.enable_nat_pmp}
-                        onChange={(e) => setLocalConfig({ ...localConfig!, network: { ...localConfig!.network, enable_nat_pmp: e.target.checked } })}
-                        className="w-4 h-4 rounded border-arena-border bg-arena-bgSecondary text-arena-accent focus:ring-arena-accent"
-                      />
-                      <span className="text-arena-text">Habilitar NAT-PMP</span>
-                    </label>
-                  </div>
-                </div>
-
-                <div className="card p-6">
                   <h2 className="text-lg font-semibold text-arena-text mb-4">Teste de Conectividade</h2>
                   <button onClick={handleTestNetplay} disabled={testingNetplay} className="btn-secondary gap-2">
                     <RefreshCw className={`w-4 h-4 ${testingNetplay ? 'animate-spin' : ''}`} />
                     {testingNetplay ? 'Testando...' : 'Testar conexão Relay/STUN'}
                   </button>
                   <p className="text-arena-textMuted text-sm mt-2">
-                    Verifica se o servidor relay está acessível e se STUN/UPnP estão funcionando.
+                    Pergunta aos servidores STUN como este computador aparece na internet e mostra o código da rede local.
                   </p>
+                  {netResult && <p className="text-arena-text text-sm mt-3 font-mono">{netResult}</p>}
                 </div>
               </div>
             )}
@@ -510,46 +530,11 @@ export function Settings() {
             {activeSection === 'ui' && (
               <div className="space-y-6">
                 <div className="card p-6">
-                  <h2 className="text-lg font-semibold text-arena-text mb-4">Tema e Aparência</h2>
-                  <div className="grid md:grid-cols-3 gap-4">
-                    {['dark', 'light', 'system'].map(theme => (
-                      <label key={theme} className="relative cursor-pointer">
-                        <input
-                          type="radio"
-                          name="theme"
-                          value={theme}
-                          checked={localConfig.ui.theme === theme}
-                          onChange={(e) => setLocalConfig({ ...localConfig!, ui: { ...localConfig!.ui, theme: e.target.value as any } })}
-                          className="sr-only"
-                        />
-                        <div className={`p-4 rounded-xl border-2 transition-all ${localConfig.ui.theme === theme ? 'border-arena-accent bg-arena-accentDim' : 'border-arena-border hover:border-arena-accent/50'}`}>
-                          <div className="flex items-center gap-2 mb-2">
-                            {theme === 'dark' && <Moon className="w-5 h-5" />}
-                            {theme === 'light' && <Sun className="w-5 h-5" />}
-                            {theme === 'system' && <Monitor className="w-5 h-5" />}
-                            <span className="font-medium text-arena-text capitalize">{theme}</span>
-                          </div>
-                          <p className="text-sm text-arena-textSecondary">
-                            {theme === 'dark' ? 'Tema escuro sempre' : theme === 'light' ? 'Tema claro sempre' : 'Segue o sistema'}
-                          </p>
-                        </div>
-                      </label>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="card p-6">
-                  <h2 className="text-lg font-semibold text-arena-text mb-4">Idioma</h2>
-                  <select
-                    value={localConfig.ui.language}
-                    onChange={(e) => setLocalConfig({ ...localConfig!, ui: { ...localConfig!.ui, language: e.target.value } })}
-                    className="input max-w-md"
-                  >
-                    <option value="pt-BR">Português (Brasil)</option>
-                    <option value="en-US">English (US)</option>
-                    <option value="es-ES">Español</option>
-                    <option value="fr-FR">Français</option>
-                  </select>
+                  <h2 className="text-lg font-semibold text-arena-text mb-2">Tema e Idioma</h2>
+                  <p className="text-arena-textSecondary text-sm">
+                    Tema escuro, em português. O tema claro e outros idiomas ficam para uma próxima versão
+                    (na 0.1 as opções existiam, mas não mudavam nada).
+                  </p>
                 </div>
 
                 <div className="card p-6">
@@ -611,20 +596,11 @@ export function Settings() {
                       <span className="text-arena-text">Habilitar servidor HTTP (porta {localConfig.web.port})</span>
                     </label>
                     <div>
-                      <label className="block text-sm font-medium text-arena-textSecondary mb-1">Endereço</label>
-                      <input
-                        type="text"
-                        value={localConfig.web.bind_address}
-                        onChange={(e) => setLocalConfig({ ...localConfig!, web: { ...localConfig!.web, bind_address: e.target.value } })}
-                        className="input"
-                      />
-                    </div>
-                    <div>
                       <label className="block text-sm font-medium text-arena-textSecondary mb-1">Porta</label>
                       <input
                         type="number"
                         value={localConfig.web.port}
-                        onChange={(e) => setLocalConfig({ ...localConfig!, web: { ...localConfig!.web, port: parseInt(e.target.value) } })}
+                        onChange={(e) => setLocalConfig({ ...localConfig!, web: { ...localConfig!.web, port: parseInt(e.target.value) || 8778 } })}
                         className="input"
                         min="1024"
                         max="65535"
@@ -632,26 +608,18 @@ export function Settings() {
                     </div>
                   </div>
                   <p className="text-arena-textMuted text-sm mt-2">
-                    Permite acesso remoto à interface via navegador em http://{localConfig.web.bind_address}:{localConfig.web.port}
+                    Só este computador abre: http://127.0.0.1:{localConfig.web.port} (nunca a rede, para ninguém de fora mexer na sua biblioteca). Muda ao reabrir o Atlas.
                   </p>
                 </div>
 
                 <div className="card p-6">
-                  <h2 className="text-lg font-semibold text-arena-text mb-4">Dados e Cache</h2>
+                  <h2 className="text-lg font-semibold text-arena-text mb-4">Dados</h2>
                   <div className="flex flex-wrap gap-2">
-                    <button className="btn-secondary gap-2">
+                    <button className="btn-secondary gap-2" onClick={() => runAction('backup_data', 'Cópia feita')}>
                       <Download className="w-4 h-4" />
                       Backup configuração
                     </button>
-                    <button className="btn-secondary gap-2">
-                      <FolderPlus className="w-4 h-4" />
-                      Restaurar backup
-                    </button>
-                    <button className="btn-secondary gap-2">
-                      <Trash2 className="w-4 h-4" />
-                      Limpar cache de thumbnails
-                    </button>
-                    <button className="btn-secondary gap-2">
+                    <button className="btn-secondary gap-2" onClick={handleScanLibrary} disabled={scanning}>
                       <RefreshCw className="w-4 h-4" />
                       Reindexar biblioteca
                     </button>
@@ -664,17 +632,17 @@ export function Settings() {
                     Zona de Perigo
                   </h2>
                   <div className="flex flex-wrap gap-2">
-                    <button className="btn-danger gap-2">
+                    <button className="btn-danger gap-2" onClick={() => confirm('Voltar todas as configurações ao padrão? Uma cópia é feita antes.') && runAction('reset_settings', 'Configurações de fábrica', true)}>
                       <Trash2 className="w-4 h-4" />
                       Resetar configurações
                     </button>
-                    <button className="btn-danger gap-2">
+                    <button className="btn-danger gap-2" onClick={() => confirm('Apagar favoritos, histórico e perfis dos jogos? Uma cópia é feita antes; os jogos e saves não são tocados.') && runAction('clear_database', 'Banco limpo', true)}>
                       <Database className="w-4 h-4" />
                       Limpar banco de dados
                     </button>
                   </div>
                   <p className="text-arena-textMuted text-sm mt-2">
-                    Estas ações são irreversíveis. Faça backup antes de prosseguir.
+                    O Atlas guarda uma cópia em dados/atlas/backups antes de cada uma. Jogos, BIOS e saves nunca são apagados.
                   </p>
                 </div>
               </div>

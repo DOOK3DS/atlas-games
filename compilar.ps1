@@ -60,7 +60,7 @@ if (-not $cargo) {
 # Compilar
 Write-Host "[2/3] Compilando projeto (modo release)..." -ForegroundColor Yellow
 Write-Host ""
-cargo build --release
+cargo build --release -p arena-cli
 
 if ($LASTEXITCODE -ne 0) {
     Write-Host ""
@@ -84,3 +84,7 @@ if (Test-Path $exePath) {
 
 Write-Host ""
 Read-Host "Pressione Enter para sair"
+
+Write-Host ""
+Write-Host "A janela (Tauri) se compila a parte, com o Node.js instalado:" -ForegroundColor Cyan
+Write-Host "  cd ui; npm install; npm run tauri build"

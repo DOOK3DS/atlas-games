@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useParams, useSearchParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { 
   Search, Filter, Grid, List, ChevronDown, 
   Gamepad2, RefreshCw, FolderPlus
@@ -16,26 +16,39 @@ import { useToast } from '@/components/ui/Toaster';
 export function Library() {
   const { platformId } = useParams<{ platformId?: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { 
-    games, loading, error, searchQuery, selectedPlatform, viewMode, sortBy, sortOrder,
-    loadGames, searchGames, setSelectedPlatform, setViewMode, setSortBy, setSortOrder,
+  const navigate = useNavigate();
+  const {
+    games, total, page, pageSize, loading, error, viewMode, sortBy, sortOrder,
+    loadGames, loadNumbers, setSelectedPlatform, setViewMode, setSortBy, setSortOrder,
     launchGame
   } = useStore();
+  const searchQuery = searchParams.get('search') || '';
   const { success, error: showError } = useToast();
   const [showFilters, setShowFilters] = useState(false);
   const [scanning, setScanning] = useState(false);
 
-  const platform = useMemo(() => platformId ? getPlatformInfo(platformId) : null, [platformId]);
+  // O console vem do endereço (/library/snes, pela página inicial) ou do filtro (?platform=snes).
+  const platformFilter = platformId || searchParams.get('platform') || '';
+  const platform = useMemo(() => platformFilter ? getPlatformInfo(platformFilter) : null, [platformFilter]);
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
-  useEffect(() => {
-    const page = parseInt(searchParams.get('page') || '1');
-    const search = searchParams.get('search') || '';
-    const platform = searchParams.get('platform') || '';
-    const favorite = searchParams.get('favorite') === 'true';
-    
-    if (search) searchGames(search);
-    else loadGames({ page, page_size: 50, platform: platform || undefined, favorite_only: favorite });
-  }, [searchParams, loadGames, searchGames]);
+  const reload = () => loadGames({
+    page: parseInt(searchParams.get('page') || '1') || 1,
+    page_size: 50,
+    search: searchQuery || undefined,
+    platform: platformFilter || undefined,
+    favorite_only: searchParams.get('favorite') === 'true',
+  });
+
+  // A busca, o console, a página e a ordem vão juntos ao Rust (na 0.1 a busca ignorava os filtros e a
+  // ordem valia só para os 50 jogos da tela).
+  useEffect(() => { reload(); }, [searchParams, platformFilter, sortBy, sortOrder]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const goToPage = (n: number) => {
+    const params = new URLSearchParams(searchParams);
+    params.set('page', String(n));
+    setSearchParams(params);
+  };
 
   const handleSearch = (query: string) => {
     const params = new URLSearchParams(searchParams);
@@ -50,8 +63,9 @@ export function Library() {
     if (platform) params.set('platform', platform);
     else params.delete('platform');
     params.set('page', '1');
-    setSearchParams(params);
     setSelectedPlatform(platform);
+    // Sai de /library/<console> para o filtro valer.
+    navigate(`/library?${params}`);
   };
 
   const handleSortChange = (newSortBy: typeof sortBy) => {
@@ -66,9 +80,10 @@ export function Library() {
   const handleScan = async () => {
     setScanning(true);
     try {
-      await invoke('scan_games', { request: { paths: [], recursive: true, force_refresh: false } });
-      success('Biblioteca atualizada');
-      loadGames({ page: 1, page_size: 50 });
+      const found = await invoke<number>('scan_games', { request: { paths: [] } });
+      success('Biblioteca atualizada', `${found} jogo(s) encontrado(s).`);
+      reload();
+      loadNumbers();
     } catch (e) {
       showError('Erro ao escanear', String(e));
     } finally {
@@ -81,40 +96,20 @@ export function Library() {
       const paths = await invoke<string[]>('pick_folder', { 
         request: { title: 'Selecionar pasta de jogos', multiple: true } 
       });
+      if (paths.length === 0) return;
       for (const path of paths) {
         await invoke('add_game_path', { path });
       }
       success(`${paths.length} pasta(s) adicionada(s)`);
-      loadGames({ page: 1, page_size: 50 });
+      reload();
+      loadNumbers();
     } catch (e) {
       showError('Erro ao adicionar pasta', String(e));
     }
   };
 
-  const sortedGames = useMemo(() => {
-    const sorted = [...games].sort((a, b) => {
-      let comparison = 0;
-      switch (sortBy) {
-        case 'name':
-          comparison = a.name.localeCompare(b.name);
-          break;
-        case 'platform':
-          comparison = a.platform.localeCompare(b.platform);
-          break;
-        case 'recent':
-          comparison = new Date(b.last_played || 0).getTime() - new Date(a.last_played || 0).getTime();
-          break;
-        case 'playtime':
-          comparison = b.total_playtime - a.total_playtime;
-          break;
-        case 'rating':
-          comparison = (b.rating || 0) - (a.rating || 0);
-          break;
-      }
-      return sortOrder === 'asc' ? comparison : -comparison;
-    });
-    return sorted;
-  }, [games, sortBy, sortOrder]);
+  // Já vêm ordenados do Rust (crates/arena-games/src/library.rs).
+  const sortedGames = games;
 
   const platformOptions = useMemo(() => [
     { value: '', label: 'Todas as plataformas' },
@@ -140,9 +135,9 @@ export function Library() {
             )}
           </h1>
           <p className="text-arena-textSecondary text-sm mt-1">
-            {platform 
-              ? `${games.length} jogo(s) para ${platform.short_name}`
-              : `${games.length} jogo(s) na biblioteca`}
+            {platform
+              ? `${total} jogo(s) para ${platform.short_name}`
+              : `${total} jogo(s) na biblioteca`}
           </p>
         </div>
         
@@ -153,7 +148,7 @@ export function Library() {
             <input
               type="search"
               placeholder="Buscar jogos..."
-              value={searchQuery}
+              defaultValue={searchQuery}
               onChange={(e) => handleSearch(e.target.value)}
               className="input pl-10"
               autoFocus
@@ -209,7 +204,7 @@ export function Library() {
         <div className="card p-4 animate-slide-down">
           <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-4">
             <PlatformFilter
-              value={selectedPlatform || ''}
+              value={platformFilter}
               onChange={handlePlatformChange}
               options={platformOptions}
             />
@@ -263,7 +258,7 @@ export function Library() {
       {error && (
         <div className="card p-6 text-center border-arena-danger/50 bg-red-500/10">
           <p className="text-arena-danger mb-4">{error}</p>
-          <button onClick={() => loadGames({ page: 1, page_size: 50 })} className="btn-primary">
+          <button onClick={reload} className="btn-primary">
             <RefreshCw className="w-4 h-4" />
             Tentar novamente
           </button>
@@ -311,11 +306,11 @@ export function Library() {
       )}
 
       {/* Pagination */}
-      {!error && games.length > 0 && !loading && (
+      {!error && totalPages > 1 && (
         <div className="flex items-center justify-center gap-2">
-          <button className="btn-secondary" disabled>Anterior</button>
-          <span className="px-4 text-arena-textSecondary">Página 1</span>
-          <button className="btn-secondary" disabled>Próxima</button>
+          <button className="btn-secondary" disabled={page <= 1 || loading} onClick={() => goToPage(page - 1)}>Anterior</button>
+          <span className="px-4 text-arena-textSecondary">Página {page} de {totalPages}</span>
+          <button className="btn-secondary" disabled={page >= totalPages || loading} onClick={() => goToPage(page + 1)}>Próxima</button>
         </div>
       )}
     </div>

@@ -8,11 +8,23 @@ import {
 import { useStore } from '@/stores/useStore';
 import { invoke } from '@tauri-apps/api/core';
 
+// O repositório de verdade (a 0.1 apontava para github.com/atlasgames/arena, que não é do projeto).
+const DOCS_URL = 'https://github.com/DOOK3DS/atlas-games#readme';
+
+// Dentro da janela do Tauri um link comum abriria a página no lugar do Atlas: vai para o navegador do sistema.
+function openDocs(e: React.MouseEvent) {
+  e.preventDefault();
+  invoke('open_external', { url: DOCS_URL }).catch(() => window.open(DOCS_URL, '_blank'));
+}
+
 export function Layout() {
   const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const { hardware } = useStore();
+  const { hardware, loadHardware } = useStore();
+
+  // O painel de hardware ficava em "Detectando..." para sempre: ninguém pedia os dados ao Rust.
+  useEffect(() => { loadHardware(); }, [loadHardware]);
 
   useEffect(() => {
     // Check if window is fullscreen
@@ -61,7 +73,7 @@ export function Layout() {
             </div>
             {sidebarOpen && (
               <span className="font-bold text-lg text-arena-text whitespace-nowrap">
-                Arena Console
+                Atlas Games
               </span>
             )}
           </div>
@@ -125,7 +137,7 @@ export function Layout() {
                   </div>
                   <div>
                     <span className="text-arena-textMuted">RAM: </span>
-                    <span className="text-arena-text">{hardware?.total_memory_gb || '?'} GB</span>
+                    <span className="text-arena-text">{hardware ? hardware.total_memory_gb.toFixed(1) : '?'} GB</span>
                   </div>
                   <div>
                     <span className="text-arena-textMuted">CPU: </span>
@@ -149,9 +161,8 @@ export function Layout() {
                 <span>{isFullscreen ? 'Sair tela cheia' : 'Tela cheia'}</span>
               </button>
               <a
-                href="https://github.com/atlasgames/arena"
-                target="_blank"
-                rel="noopener noreferrer"
+                href={DOCS_URL}
+                onClick={openDocs}
                 className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-arena-textSecondary hover:text-arena-info hover:bg-arena-bgTerritory transition-colors"
               >
                 <HelpCircle className="w-5 h-5" />
@@ -168,9 +179,8 @@ export function Layout() {
                 <Monitor className="w-5 h-5" />
               </button>
               <a
-                href="https://github.com/atlasgames/arena"
-                target="_blank"
-                rel="noopener noreferrer"
+                href={DOCS_URL}
+                onClick={openDocs}
                 className="p-2.5 rounded-lg text-arena-textSecondary hover:text-arena-info hover:bg-arena-bgTerritory transition-colors"
                 title="Documentação"
               >
@@ -191,7 +201,7 @@ export function Layout() {
         <header className="h-14 px-6 border-b border-arena-bgTerritory bg-arena-bgSecondary/80 backdrop-blur-lg flex items-center justify-between z-30">
           <div className="flex items-center gap-4">
             <h1 className="text-xl font-semibold text-arena-text truncate">
-              {navigation.find(n => location.pathname.startsWith(n.path))?.label || 'Arena Console'}
+              {navigation.find(n => location.pathname.startsWith(n.path))?.label || 'Atlas Games'}
             </h1>
           </div>
           

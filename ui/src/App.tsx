@@ -17,7 +17,7 @@ function App() {
           <Route index element={<Navigate to="/library" replace />} />
           <Route path="home" element={<Home />} />
           <Route path="library" element={<Library />} />
-          <Route path="library/:platform" element={<Library />} />
+          <Route path="library/:platformId" element={<Library />} />
           <Route path="game/:id" element={<GameDetail />} />
           <Route path="netplay" element={<Netplay />} />
           <Route path="settings" element={<Settings />} />

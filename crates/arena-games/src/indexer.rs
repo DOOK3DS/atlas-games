@@ -124,7 +124,7 @@ fn separar_nome(arquivo: &str) -> (String, Option<String>, Vec<String>) {
             "USA" | "U" | "US" => Some("EUA"),
             "Europe" | "E" | "EU" => Some("Europa"),
             "Japan" | "J" | "JP" => Some("Japão"),
-            "Brazil" | "B" | "BR" => Some("Brasil"),
+            "Brazil" | "Brasil" | "B" | "BR" => Some("Brasil"),
             "World" | "W" => Some("Mundo"),
             _ => None,
         };

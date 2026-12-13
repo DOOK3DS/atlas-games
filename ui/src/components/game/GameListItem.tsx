@@ -2,8 +2,9 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Play, Heart, HeartOff, Star, Monitor, Cpu, Clock, MoreHorizontal, X } from 'lucide-react';
 import { GameInfo } from '@/types';
-import { getPlatformColor, getPlatformIcon } from '@/types';
+import { getPlatformColor, getPlatformIcon, coverUrl } from '@/types';
 import { invoke } from '@tauri-apps/api/core';
+import { useStore } from '@/stores/useStore';
 import { useToast } from '@/components/ui/Toaster';
 
 interface GameListItemProps {
@@ -27,7 +28,7 @@ export function GameListItem({ game, onLaunch }: GameListItemProps) {
 
   const handleFavorite = async () => {
     try {
-      await invoke('toggle_favorite', { game_id: game.id });
+      await useStore.getState().toggleFavorite(game.id);
       success(game.favorite ? 'Removido dos favoritos' : 'Adicionado aos favoritos');
     } catch (e) {
       showError('Erro', String(e));
@@ -35,21 +36,20 @@ export function GameListItem({ game, onLaunch }: GameListItemProps) {
   };
 
   const handleRemove = async () => {
-    if (!confirm(`Remover "${game.name}" da biblioteca?`)) return;
+    // Esconde da lista: o arquivo do jogo continua no disco (nunca se apaga jogo).
+    if (!confirm(`Esconder "${game.name}" da biblioteca? O arquivo continua na pasta.`)) return;
     try {
       await invoke('remove_game', { game_id: game.id });
-      success('Jogo removido');
+      const { page, pageSize, loadGames, loadNumbers } = useStore.getState();
+      loadGames({ page, page_size: pageSize });
+      loadNumbers();
+      success('Jogo escondido', 'Ele volta com "Mostrar jogos escondidos" nas configurações.');
     } catch (e) {
       showError('Erro ao remover', String(e));
     }
   };
 
-  const getCoverUrl = () => {
-    if (game.cover_hash) {
-      return `http://localhost:8777/api/assets/covers/${game.cover_hash}`;
-    }
-    return undefined;
-  };
+  const getCoverUrl = () => coverUrl(game);
 
   return (
     <article className="card-hover group flex items-center gap-4 p-3 min-h-[80px]">

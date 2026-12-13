@@ -1,33 +1,35 @@
 import { useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { Gamepad2, Users, Settings, Zap, Shield, Globe, ArrowRight, Clock, Star } from 'lucide-react';
+import { Gamepad2, Users, Settings, Zap, Shield, Globe, ArrowRight, Clock, Star, Link2 } from 'lucide-react';
 import { useStore } from '@/stores/useStore';
 import { PLATFORMS } from '@/types';
 import { GameCard } from '@/components/game/GameCard';
 import { LoadingSkeleton } from '@/components/ui/LoadingPage';
 
 export function Home() {
-  const { games, recentGames, favorites, loading, loadGames, loadRecentGames, loadFavorites, launchGame } = useStore();
+  const { games, numbers, recentGames, loading, loadGames, loadRecentGames, loadNumbers, launchGame } = useStore();
 
   useEffect(() => {
     loadGames({ page_size: 8 });
     loadRecentGames();
-    loadFavorites();
-  }, [loadGames, loadRecentGames, loadFavorites]);
+    loadNumbers();
+  }, [loadGames, loadRecentGames, loadNumbers]);
 
   const featuredGames = games.slice(0, 4);
   const stats = [
-    { label: 'Jogos na biblioteca', value: games.length, icon: Gamepad2, color: 'text-arena-accent' },
-    { label: 'Favoritos', value: favorites.length, icon: Star, color: 'text-yellow-400' },
-    { label: 'Jogados recentemente', value: recentGames.length, icon: Clock, color: 'text-arena-info' },
-    { label: 'Plataformas', value: new Set(games.map(g => g.platform)).size, icon: Globe, color: 'text-arena-warning' },
+    // Contados no Rust sobre a biblioteca toda (a 0.1 contava os 8 jogos carregados aqui).
+    { label: 'Jogos na biblioteca', value: numbers?.games ?? 0, icon: Gamepad2, color: 'text-arena-accent' },
+    { label: 'Favoritos', value: numbers?.favorites ?? 0, icon: Star, color: 'text-yellow-400' },
+    { label: 'Já jogados', value: numbers?.played ?? 0, icon: Clock, color: 'text-arena-info' },
+    { label: 'Plataformas', value: numbers?.platforms ?? 0, icon: Globe, color: 'text-arena-warning' },
   ];
 
   const features = [
     { icon: Zap, title: 'Performance Nativa', desc: 'Rust + Tauri 2 para inicialização instantânea e uso mínimo de memória' },
-    { icon: Gamepad2, title: '66+ Consoles', desc: 'Suporte completo do NES ao PS3, Arcade a PC, com cores otimizados por hardware' },
-    { icon: Users, title: 'Netplay P2P', desc: 'Jogue online com amigos via relay codes, sem configuração de porta' },
-    { icon: Shield, title: 'Shaders CRT/4K', desc: 'FSR, RCAS, Catmull-Rom, Pixel-perfect, Anime4K, SGSR - perfis por hardware' },
+    { icon: Gamepad2, title: `${PLATFORMS.length} Consoles`, desc: 'Do Atari 2600 ao PS3, Arcade e PC, com o core escolhido pela nota do computador' },
+    { icon: Users, title: 'Netplay', desc: 'Código de 7 letras na rede local, ou um servidor de partidas seu (atlas relay)' },
+    { icon: Shield, title: 'Shaders', desc: 'FSR, Catmull-Rom, Pixel Perfect e CRT, escolhidos pela nota do computador ou por jogo' },
+    { icon: Link2, title: 'Junto com o ARENA', desc: 'Com o ARENA aberto, a biblioteca, os favoritos e o Jogar são os dele: duas partes de uma coisa só' },
     { icon: Settings, title: 'Perfis por Jogo', desc: 'Configurações individuais de emulator, core, shader, controller por título' },
     { icon: Globe, title: 'Interface Moderna', desc: 'React + TypeScript + Tailwind, responsiva, acessível, tema escuro nativo' },
   ];
@@ -42,14 +44,14 @@ export function Home() {
               <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-arena-accent opacity-75"></span>
               <span className="relative inline-flex rounded-full h-2 w-2 bg-arena-accent"></span>
             </span>
-            Versão 0.1.0 • Rust + Tauri 2 • Native Performance
+            Versão 0.2.0 • Rust + Tauri 2 • Native Performance
           </div>
           <h1 className="text-4xl lg:text-5xl font-bold text-arena-text mb-4 tracking-tight">
             Sua biblioteca retro, <span className="text-arena-accent">nativa</span> e unificada
           </h1>
           <p className="text-lg text-arena-textSecondary mb-6 max-w-xl">
-            Arena Console é o frontend definitivo para jogos retro. Organize, configure e jogue 
-            qualquer console do NES ao PS3 com emuladores otimizados, shaders profissionais e netplay integrado.
+            O Atlas Games organiza, configura e abre seus jogos, do Atari 2600 ao PS3, com o RetroArch,
+            shaders e netplay. Com o ARENA aberto, ele usa a biblioteca do ARENA.
           </p>
           <div className="flex flex-wrap gap-3">
             <Link to="/library" className="btn-primary group">
@@ -126,7 +128,7 @@ export function Home() {
 
       {/* Features */}
       <section>
-        <h2 className="text-2xl font-bold text-arena-text mb-6">Por que Arena Console?</h2>
+        <h2 className="text-2xl font-bold text-arena-text mb-6">Por que o Atlas Games?</h2>
         <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
           {features.map((feature, i) => (
             <div key={i} className="card p-6 group h-full">

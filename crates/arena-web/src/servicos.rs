@@ -229,11 +229,14 @@ impl Servicos {
     }
 
     /// Abre o jogo. Devolve o aviso para a tela (BIOS que falta, "aberto pelo ARENA").
-    pub fn jogar(self: &Arc<Self>, id: &str, netplay: Option<Netplay>) -> Result<String> {
+    /// tela_cheia: o botão "Tela cheia" da página do jogo vale só para esta vez (o perfil do jogo não muda).
+    pub fn jogar(self: &Arc<Self>, id: &str, netplay: Option<Netplay>, tela_cheia: Option<bool>) -> Result<String> {
         let config = self.config();
         let mut jogo = self.achar(id)?;
         if self.pelo_arena() {
             if netplay.is_none() {
+                // Pelo ARENA, a tela cheia é a escolha dos Ajustes de lá.
+                let _ = tela_cheia;
                 return self.ponte.jogar(id, &config.network.player_name);
             }
             // A partida em rede do Atlas abre o RetroArch daqui: precisa do arquivo do jogo nesta pasta.
@@ -247,7 +250,11 @@ impl Servicos {
         let pedido = LaunchConfig {
             jogo: &jogo,
             config: &config,
-            perfil: self.db.perfil_do_jogo(id).unwrap_or_default(),
+            perfil: {
+                let mut perfil = self.db.perfil_do_jogo(id).unwrap_or_default();
+                perfil.fullscreen = tela_cheia.or(perfil.fullscreen);
+                perfil
+            },
             hardware_score: self.hardware().hardware_score,
             netplay,
         };
@@ -280,7 +287,7 @@ impl Servicos {
         };
         let eu = Arc::clone(self);
         let jogo = id.to_string();
-        tokio::task::spawn_blocking(move || eu.jogar(&jogo, Some(Netplay::Hospedar))).await
+        tokio::task::spawn_blocking(move || eu.jogar(&jogo, Some(Netplay::Hospedar), None)).await
             .map_err(|_| ArenaError::Aviso("o jogo não abriu".into()))??;
         let sessao = Sessao {
             id: codigo.clone(),
@@ -315,7 +322,7 @@ impl Servicos {
         };
         let eu = Arc::clone(self);
         let jogo = id.to_string();
-        tokio::task::spawn_blocking(move || eu.jogar(&jogo, Some(Netplay::Entrar(endereco)))).await
+        tokio::task::spawn_blocking(move || eu.jogar(&jogo, Some(Netplay::Entrar(endereco)), None)).await
             .map_err(|_| ArenaError::Aviso("o jogo não abriu".into()))??;
         let sessao = Sessao {
             id: codigo_da_sala.to_uppercase(),

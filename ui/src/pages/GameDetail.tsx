@@ -7,7 +7,8 @@ import {
   Image, ExternalLink, Gamepad2, Users, Database
 } from 'lucide-react';
 import { useStore } from '@/stores/useStore';
-import { getPlatformInfo, getPlatformColor, getPlatformIcon } from '@/types';
+import { getPlatformInfo, getPlatformColor, getPlatformIcon, coverUrl as coverOf } from '@/types';
+import type { GameDetails, GameSettings } from '@/types';
 import { invoke } from '@tauri-apps/api/core';
 import { useToast } from '@/components/ui/Toaster';
 import { LoadingSkeleton } from '@/components/ui/LoadingPage';
@@ -15,13 +16,12 @@ import { LoadingSkeleton } from '@/components/ui/LoadingPage';
 export function GameDetail() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { games, launchGame } = useStore();
+  const { games, launchGame, toggleFavorite } = useStore();
   const { success, error: showError } = useToast();
   const [game, setGame] = useState<typeof games[0] | null>(null);
-  const [details, setDetails] = useState<{
-    emulator_config: any;
-    available_cores: any[];
-  } | null>(null);
+  const [details, setDetails] = useState<GameDetails | null>(null);
+  const [settings, setSettings] = useState<GameSettings>({ core: null, fullscreen: null, shader: null });
+  const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'overview' | 'media' | 'settings' | 'achievements'>('overview');
 
@@ -38,9 +38,10 @@ export function GameDetail() {
         }
         
         // Fetch detailed info from backend
-        const detailsData = await invoke<any>('get_game_details', { game_id: id });
+        const detailsData = await invoke<GameDetails>('get_game_details', { game_id: id });
         setGame(detailsData.game);
-        setDetails({ emulator_config: detailsData.emulator_config, available_cores: detailsData.available_cores });
+        setDetails(detailsData);
+        setSettings(detailsData.settings);
       } catch (e) {
         showError('Erro ao carregar', String(e));
         if (!games.find(g => g.id === id)) {
@@ -52,7 +53,7 @@ export function GameDetail() {
     };
     
     fetchDetails();
-  }, [id, games, navigate, showError]);
+  }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (loading && !game) {
     return (
@@ -83,7 +84,7 @@ export function GameDetail() {
   const platform = getPlatformInfo(game.platform);
   const platformColor = getPlatformColor(game.platform);
   const platformIcon = getPlatformIcon(game.platform);
-  const coverUrl = game.cover_hash ? `http://localhost:8777/api/assets/covers/${game.cover_hash}` : null;
+  const coverUrl = coverOf(game);
 
   const handleLaunch = async (fullscreen = false) => {
     try {
@@ -95,7 +96,7 @@ export function GameDetail() {
 
   const handleFavorite = async () => {
     try {
-      await invoke('toggle_favorite', { game_id: game.id });
+      await toggleFavorite(game.id);
       setGame(prev => prev ? { ...prev, favorite: !prev.favorite } : null);
       success(game.favorite ? 'Removido dos favoritos' : 'Adicionado aos favoritos');
     } catch (e) {
@@ -103,11 +104,23 @@ export function GameDetail() {
     }
   };
 
+  const handleSaveSettings = async () => {
+    setSaving(true);
+    try {
+      await invoke('set_game_settings', { game_id: game.id, settings });
+      success('Configurações do jogo salvas', 'Valem a partir da próxima vez que ele abrir.');
+    } catch (e) {
+      showError('Erro ao salvar', String(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const tabs = [
     { id: 'overview', label: 'Visão geral', icon: Gamepad2 },
     { id: 'media', label: 'Mídia', icon: Image },
     { id: 'settings', label: 'Configurações', icon: Settings },
-    { id: 'achievements', label: 'Conquistas', icon: Shield },
+    { id: 'achievements', label: 'BIOS', icon: Shield },
   ];
 
   return (
@@ -222,7 +235,7 @@ export function GameDetail() {
                   <InfoRow label="Jogadores" value={game.players ? `${game.players}` : 'Desconhecido'} Icon={Users} />
                   <InfoRow label="Região" value={game.region || 'Desconhecido'} Icon={Globe} />
                   <InfoRow label="Tamanho" value={game.file_size ? formatBytes(game.file_size) : 'Desconhecido'} Icon={Database} />
-                  <InfoRow label="Checksum" value={game.checksum?.substring(0, 16) + '...' || 'N/A'} Icon={Shield} />
+                  <InfoRow label="Checksum" value={game.checksum ? game.checksum.substring(0, 16) + '...' : 'N/A'} Icon={Shield} />
                 </div>
               </section>
 
@@ -256,14 +269,8 @@ export function GameDetail() {
                 <div className="space-y-3">
                   <InfoRow label="Emulador" value={game.emulator || 'Padrão da plataforma'} Icon={Cpu} />
                   <InfoRow label="Core" value={game.core || 'Padrão'} Icon={Cpu} />
-                  {details?.emulator_config && (
-                    <>
-                      <InfoRow label="Fullscreen" value={details.emulator_config.fullscreen ? 'Sim' : 'Não'} Icon={Monitor} />
-                      {details.emulator_config.viewport && (
-                        <InfoRow label="Viewport" value={`${details.emulator_config.viewport.width}x${details.emulator_config.viewport.height}`} Icon={Monitor} />
-                      )}
-                    </>
-                  )}
+                  <InfoRow label="Core deste jogo" value={settings.core || 'Padrão do console'} Icon={Cpu} />
+                  <InfoRow label="Tela cheia" value={settings.fullscreen === null ? 'Padrão' : settings.fullscreen ? 'Sim' : 'Não'} Icon={Monitor} />
                 </div>
               </section>
 
@@ -271,18 +278,18 @@ export function GameDetail() {
                 <h2 className="text-lg font-semibold text-arena-text mb-4">Cores Disponíveis</h2>
                 {details?.available_cores.length ? (
                   <div className="space-y-2 max-h-60 overflow-y-auto">
-                    {details.available_cores.map((core: any) => (
-                      <div key={core.name} className="flex items-center justify-between p-2 rounded-lg bg-arena-bgTerritory hover:bg-arena-border/50 transition-colors">
+                    {details.available_cores.map((core) => (
+                      <div key={core} className="flex items-center justify-between p-2 rounded-lg bg-arena-bgTerritory hover:bg-arena-border/50 transition-colors">
                         <div className="flex items-center gap-2">
                           <span className="w-2 h-2 rounded-full bg-arena-accent" />
-                          <span className="text-sm text-arena-text">{core.name}</span>
+                          <span className="text-sm text-arena-text">{core}</span>
                         </div>
-                        {core.installed && <span className="badge badge-accent text-xs">Instalado</span>}
+                        <span className="badge badge-accent text-xs">Instalado</span>
                       </div>
                     ))}
                   </div>
                 ) : (
-                  <p className="text-arena-textSecondary text-sm">Nenhum core listado</p>
+                  <p className="text-arena-textSecondary text-sm">Nenhum core instalado para este console. Baixe em Configurações, Emuladores.</p>
                 )}
               </section>
             </div>
@@ -297,7 +304,7 @@ export function GameDetail() {
                 {game.screenshots.map((screenshot, i) => (
                   <div key={i} className="relative aspect-video rounded-lg overflow-hidden bg-arena-bgTerritory group">
                     <img
-                      src={`http://localhost:8777/api/assets/screenshots/${screenshot}`}
+                      src={screenshot}
                       alt={`${game.name} screenshot ${i + 1}`}
                       className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
                       loading="lazy"
@@ -323,67 +330,79 @@ export function GameDetail() {
         {activeTab === 'settings' && (
           <div className="card p-6 space-y-6">
             <h2 className="text-lg font-semibold text-arena-text">Configurações do Jogo</h2>
-            
+
             <div className="grid md:grid-cols-2 gap-6">
               <div>
-                <h3 className="font-medium text-arena-text mb-3">Emulador e Core</h3>
-                <div className="space-y-3">
-                  <select className="input">
-                    <option value="default">Padrão da plataforma ({platform?.best_emulator || 'auto'})</option>
-                    {details?.available_cores.map((core: any) => (
-                      <option key={core.name} value={core.name}>{core.name} {core.installed ? '✓' : ''}</option>
-                    ))}
-                  </select>
-                  <select className="input">
-                    <option value="default">Core padrão</option>
-                    {details?.available_cores.map((core: any) => (
-                      <option key={core.name} value={core.name}>{core.name} {core.installed ? '✓' : ''}</option>
-                    ))}
-                  </select>
-                </div>
+                <h3 className="font-medium text-arena-text mb-3">Core</h3>
+                <select
+                  className="input"
+                  value={settings.core ?? ''}
+                  onChange={(e) => setSettings({ ...settings, core: e.target.value || null })}
+                >
+                  <option value="">Padrão do console ({platform?.best_emulator || 'auto'})</option>
+                  {details?.available_cores.map((core) => (
+                    <option key={core} value={core}>{core}</option>
+                  ))}
+                </select>
               </div>
-              
+
               <div>
                 <h3 className="font-medium text-arena-text mb-3">Vídeo e Shader</h3>
                 <div className="space-y-3">
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input type="checkbox" className="w-4 h-4 rounded border-arena-border bg-arena-bgSecondary text-arena-accent" />
-                    <span className="text-sm text-arena-text">Fullscreen automático</span>
-                  </label>
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input type="checkbox" className="w-4 h-4 rounded border-arena-border bg-arena-bgSecondary text-arena-accent" />
-                    <span className="text-sm text-arena-text">Shader CRT</span>
-                  </label>
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input type="checkbox" className="w-4 h-4 rounded border-arena-border bg-arena-bgSecondary text-arena-accent" />
-                    <span className="text-sm text-arena-text">Integer scaling</span>
-                  </label>
-                  <select className="input">
-                    <option>Perfil de shader: Automático (por hardware)</option>
-                    <option>CRT PVM</option>
-                    <option>CRT Consumer</option>
-                    <option>Pixel Perfect</option>
-                    <option>Anime4K</option>
-                    <option>FSR</option>
+                  <select
+                    className="input"
+                    value={settings.fullscreen === null ? '' : String(settings.fullscreen)}
+                    onChange={(e) => setSettings({ ...settings, fullscreen: e.target.value === '' ? null : e.target.value === 'true' })}
+                  >
+                    <option value="">Tela cheia: padrão do console</option>
+                    <option value="true">Sempre em tela cheia</option>
+                    <option value="false">Sempre em janela</option>
+                  </select>
+                  <select
+                    className="input"
+                    value={settings.shader ?? ''}
+                    onChange={(e) => setSettings({ ...settings, shader: e.target.value || null })}
+                  >
+                    <option value="">Shader: automático (pela nota do computador)</option>
+                    {details?.shaders.map((s) => (
+                      <option key={s.id} value={s.id}>{s.nome}</option>
+                    ))}
                   </select>
                 </div>
               </div>
             </div>
 
             <div className="pt-4 border-t border-arena-border">
-              <button className="btn-primary">Salvar configurações</button>
+              <button className="btn-primary" onClick={handleSaveSettings} disabled={saving}>
+                {saving ? 'Salvando...' : 'Salvar configurações'}
+              </button>
             </div>
           </div>
         )}
 
         {activeTab === 'achievements' && (
           <div className="card p-6">
-            <h2 className="text-lg font-semibold text-arena-text mb-4">Conquistas</h2>
-            <div className="text-center py-12 text-arena-textSecondary">
-              <Shield className="w-12 h-12 mx-auto mb-4 opacity-50" />
-              <p>Sistema de conquistas em desenvolvimento</p>
-              <p className="text-sm mt-2">Integração com RetroAchievements planejada para v0.2</p>
-            </div>
+            <h2 className="text-lg font-semibold text-arena-text mb-4">BIOS do console</h2>
+            {details?.bios.length ? (
+              <div className="space-y-2">
+                {details.bios.map((b) => (
+                  <div key={b.arquivo} className="flex items-center justify-between p-3 rounded-lg bg-arena-bgTerritory">
+                    <div>
+                      <p className="text-sm text-arena-text">{b.nome}</p>
+                      <p className="text-xs text-arena-textMuted font-mono">system/{b.arquivo}</p>
+                    </div>
+                    <span className={`badge ${b.existe && b.md5_correto !== false ? 'badge-accent' : 'badge-warning'}`}>
+                      {!b.existe ? 'Falta' : b.md5_correto === false ? 'Arquivo diferente do esperado' : 'Ok'}
+                    </span>
+                  </div>
+                ))}
+                <p className="text-xs text-arena-textMuted pt-2">
+                  A BIOS é do console de quem a copiou: o Atlas não baixa nem distribui BIOS.
+                </p>
+              </div>
+            ) : (
+              <p className="text-arena-textSecondary">Este console não precisa de BIOS.</p>
+            )}
           </div>
         )}
       </div>

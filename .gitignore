@@ -1,4 +1,9 @@
-﻿target/
+target/
 ui/node_modules/
 ui/dist/
 *.log
+ui/node_modules
+# O programa compilado e o banco de cada computador não vão para o repositório
+# (o arena.exe da 0.1 levava junto caminhos da pasta do usuário que compilou).
+/arena.exe
+/dados/

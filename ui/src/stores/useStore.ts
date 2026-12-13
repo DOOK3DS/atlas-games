@@ -5,13 +5,19 @@ import { invoke } from '@tauri-apps/api/core';
 export interface SettingsResponse {
   config: Config;
   hardware: HardwareInfo;
+  /** O ARENA ao lado: se está aberto e se o Atlas está usando a biblioteca dele. */
+  arena: { situacao: unknown; em_uso: boolean; na_pasta: boolean };
 }
 
+// Os formatos abaixo são os mesmos do Rust (crates/arena-core/src/config.rs e models/game.rs).
+// Na 0.1 eles não batiam: a tela mandava campos que o Rust não conhecia e salvar apagava a configuração.
 export interface Config {
   games: {
     library_paths: string[];
     auto_scan: boolean;
     show_hidden: boolean;
+    /** Com o ARENA aberto, usar a biblioteca e o "Jogar" dele (as duas partes da mesma coisa). */
+    use_arena: boolean;
   };
   emulator: {
     default_emulator: string;
@@ -20,13 +26,12 @@ export interface Config {
     assets_directory: string;
   };
   network: {
+    player_name: string;
     relay_url: string;
     stun_servers: string[];
-    enable_upnp: boolean;
-    enable_nat_pmp: boolean;
   };
   ui: {
-    theme: 'dark' | 'light' | 'system';
+    theme: string;
     language: string;
     minimize_on_launch: boolean;
     start_fullscreen: boolean;
@@ -36,23 +41,19 @@ export interface Config {
   hardware: {
     auto_detect: boolean;
     force_gpu_tier: number | null;
-    shader_preload: boolean;
+    /** "auto" ou o id de um filtro (none, pixel-perfect, fsr, catmull-rom, crt-leve, crt-geom, crt-royale). */
+    shader: string;
   };
   web: {
     enable_http_server: boolean;
-    bind_address: string;
     port: number;
-    cors_origins: string[];
   };
 }
 
 export interface EmulatorConfig {
   emulator: string;
   core: string;
-  args: string[];
-  env: Record<string, string>;
   fullscreen: boolean;
-  viewport: { width: number; height: number } | null;
 }
 
 export interface HardwareInfo {
@@ -85,6 +86,7 @@ export interface GameInfo {
   screenshots: string[] | null;
   rating: number | null;
   favorite: boolean;
+  hidden: boolean;
   play_count: number;
   last_played: string | null;
   total_playtime: number;
@@ -97,11 +99,29 @@ export interface GameInfo {
   updated_at: string;
 }
 
+export interface GamePage {
+  games: GameInfo[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface LibraryNumbers {
+  games: number;
+  favorites: number;
+  played: number;
+  platforms: number;
+}
+
 interface AppState {
   // State
   config: Config | null;
   hardware: HardwareInfo | null;
   games: GameInfo[];
+  total: number;
+  page: number;
+  pageSize: number;
+  numbers: LibraryNumbers | null;
   recentGames: GameInfo[];
   favorites: GameInfo[];
   loading: boolean;
@@ -120,6 +140,7 @@ interface AppState {
   loadHardware: () => Promise<void>;
   loadGames: (params?: GameListParams) => Promise<void>;
   loadRecentGames: () => Promise<void>;
+  loadNumbers: () => Promise<void>;
   loadFavorites: () => Promise<void>;
   searchGames: (query: string) => Promise<void>;
   setSidebarOpen: (open: boolean) => void;
@@ -138,13 +159,12 @@ export interface GameListParams {
   search?: string;
   platform?: string;
   favorite_only?: boolean;
+  sort_by?: string;
+  sort_order?: string;
 }
 
 export interface LaunchOptions {
-  emulator_override?: string;
-  core_override?: string;
   fullscreen?: boolean;
-  netplay_session?: string;
 }
 
 export const useStore = create<AppState>()(
@@ -154,6 +174,10 @@ export const useStore = create<AppState>()(
       config: null,
       hardware: null,
       games: [],
+      total: 0,
+      page: 1,
+      pageSize: 50,
+      numbers: null,
       recentGames: [],
       favorites: [],
       loading: false,
@@ -189,8 +213,9 @@ export const useStore = create<AppState>()(
       loadGames: async (params: GameListParams = {}) => {
         set({ loading: true, error: null });
         try {
-          const response = await invoke<{ games: GameInfo[]; total: number; page: number; page_size: number }>('get_games', params as any);
-          set({ games: response.games, loading: false });
+          const { sortBy, sortOrder } = get();
+          const response = await invoke<GamePage>('get_games', { sort_by: sortBy, sort_order: sortOrder, ...params });
+          set({ games: response.games, total: response.total, page: response.page, pageSize: response.page_size, loading: false });
         } catch (e) {
           set({ error: String(e), loading: false });
         }
@@ -205,9 +230,18 @@ export const useStore = create<AppState>()(
         }
       },
       
+      loadNumbers: async () => {
+        try {
+          // Contados no Rust: a 0.1 contava só os 8 jogos da primeira página.
+          set({ numbers: await invoke<LibraryNumbers>('get_library_numbers') });
+        } catch (e) {
+          console.error('Failed to load numbers:', e);
+        }
+      },
+
       loadFavorites: async () => {
         try {
-          const response = await invoke<{ games: GameInfo[]; total: number }>('get_games', { favorite_only: true, page_size: 50 } as any);
+          const response = await invoke<GamePage>('get_games', { favorite_only: true, page_size: 50 });
           set({ favorites: response.games });
         } catch (e) {
           console.error('Failed to load favorites:', e);
@@ -227,30 +261,24 @@ export const useStore = create<AppState>()(
       setSortOrder: (sortOrder: 'asc' | 'desc') => set({ sortOrder }),
       
       toggleFavorite: async (gameId: string) => {
-        // Optimistic update
-        const { games, favorites } = get();
-        const game = games.find(g => g.id === gameId);
-        if (!game) return;
-        
-        const newFavorite = !game.favorite;
+        // Grava no banco (na 0.1 ficava só na tela: "TODO: Persist to backend") e confere a resposta.
+        const favorite = await invoke<boolean>('toggle_favorite', { game_id: gameId });
+        const { games, recentGames, favorites } = get();
+        const marcar = (g: GameInfo) => g.id === gameId ? { ...g, favorite } : g;
+        const game = games.find(g => g.id === gameId) ?? recentGames.find(g => g.id === gameId);
         set({
-          games: games.map(g => g.id === gameId ? { ...g, favorite: newFavorite } : g),
-          favorites: newFavorite 
-            ? [...favorites, { ...game, favorite: true }]
+          games: games.map(marcar),
+          recentGames: recentGames.map(marcar),
+          favorites: favorite
+            ? (game && !favorites.some(g => g.id === gameId) ? [...favorites, { ...game, favorite }] : favorites)
             : favorites.filter(g => g.id !== gameId),
         });
-        
-        // TODO: Persist to backend
+        get().loadNumbers();
       },
-      
+
       launchGame: async (gameId: string, options = {}) => {
         try {
-          await invoke('launch_game', { 
-            request: { 
-              game_id: gameId, 
-              ...options 
-            } 
-          });
+          await invoke('launch_game', { request: { game_id: gameId, ...options } });
         } catch (e) {
           set({ error: String(e) });
           throw e;

@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react';
+import { create } from 'zustand';
 import { X, CheckCircle, AlertCircle, AlertTriangle, Info } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 
@@ -33,40 +33,34 @@ const colors = {
 let toastId = 0;
 const generateId = () => `toast-${++toastId}-${Date.now()}`;
 
+// Os avisos ficam num estado só, de toda a tela. Na 0.1 cada componente tinha o seu (useState dentro do
+// useToast): o <Toaster /> nunca recebia o que as páginas mandavam e nenhum aviso aparecia.
+const useToasts = create<{ toasts: Toast[] }>(() => ({ toasts: [] }));
+
+function removeToast(id: string) {
+  useToasts.setState(s => ({ toasts: s.toasts.filter(t => t.id !== id) }));
+}
+
+function addToast(toast: Omit<Toast, 'id'>) {
+  const id = generateId();
+  useToasts.setState(s => ({ toasts: [...s.toasts.slice(-4), { ...toast, id }] }));
+  if (toast.duration !== 0) setTimeout(() => removeToast(id), toast.duration ?? 5000);
+  return id;
+}
+
+const acoes = {
+  addToast,
+  removeToast,
+  success: (title: string, message?: string) => addToast({ type: 'success', title, message }),
+  error: (title: string, message?: string) => addToast({ type: 'error', title, message, duration: 8000 }),
+  warning: (title: string, message?: string) => addToast({ type: 'warning', title, message }),
+  info: (title: string, message?: string) => addToast({ type: 'info', title, message }),
+};
+
+/** As funções são sempre as mesmas (podem ir em dependências de useEffect sem recarregar a página). */
 export function useToast() {
-  const [toasts, setToasts] = useState<Toast[]>([]);
-
-  const addToast = useCallback((toast: Omit<Toast, 'id'>) => {
-    const id = generateId();
-    const newToast = { ...toast, id };
-    setToasts(prev => [...prev, newToast]);
-    
-    if (toast.duration !== 0) {
-      setTimeout(() => {
-        removeToast(id);
-      }, toast.duration ?? 5000);
-    }
-    
-    return id;
-  }, []);
-
-  const removeToast = useCallback((id: string) => {
-    setToasts(prev => prev.filter(t => t.id !== id));
-  }, []);
-
-  const success = useCallback((title: string, message?: string) => 
-    addToast({ type: 'success', title, message }), [addToast]);
-  
-  const error = useCallback((title: string, message?: string) => 
-    addToast({ type: 'error', title, message, duration: 8000 }), [addToast]);
-  
-  const warning = useCallback((title: string, message?: string) => 
-    addToast({ type: 'warning', title, message }), [addToast]);
-  
-  const info = useCallback((title: string, message?: string) => 
-    addToast({ type: 'info', title, message }), [addToast]);
-
-  return { toasts, addToast, removeToast, success, error, warning, info };
+  const toasts = useToasts(s => s.toasts);
+  return { toasts, ...acoes };
 }
 
 export function ToastItem({ toast, onClose }: { toast: Toast; onClose: (id: string) => void }) {

@@ -26,17 +26,10 @@ sysinfo = "0.32"
 walkdir = "2"
 chrono = "0.4"
 tauri = { version = "2", features = [] }
-tauri-plugin-shell = "2"
-tauri-plugin-fs = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
-tauri-plugin-store = "2"
 tauri-plugin-clipboard = "2"
-tauri-plugin-process = "2"
-tauri-plugin-http = "2"
 tauri-plugin-notification = "2"
-tauri-plugin-global-shortcut = "2"
-tauri-plugin-updater = "2"
 
 [profile.release]
 opt-level = 3

@@ -4,25 +4,35 @@ import {
   Shield, Clock, Settings,
   Gamepad2, Link2,
 } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { useStore } from '@/stores/useStore';
+import type { RelaySession } from '@/types';
 import { invoke } from '@tauri-apps/api/core';
 import { useToast } from '@/components/ui/Toaster';
 import { getPlatformColor, getPlatformIcon } from '@/types';
 
 export function Netplay() {
-  const { games, loadGames } = useStore();
+  const { games, config, loadGames, loadConfig } = useStore();
   const { success, error: showError } = useToast();
   const [activeTab, setActiveTab] = useState<'host' | 'join' | 'sessions'>('host');
-  const [hostForm, setHostForm] = useState({ game_id: '', max_players: 2, is_host: true });
-  const [joinForm, setJoinForm] = useState({ session_code: '', player_name: '' });
+  const [hostForm, setHostForm] = useState({ game_id: '', max_players: 2 });
+  // Quem entra precisa do mesmo jogo: o Rust abre o jogo já conectado em quem hospeda.
+  const [joinForm, setJoinForm] = useState({ session_code: '', game_id: '', player_name: '' });
   const [creating, setCreating] = useState(false);
   const [joining, setJoining] = useState(false);
-  const [currentSession, setCurrentSession] = useState<any>(null);
+  const [currentSession, setCurrentSession] = useState<RelaySession | null>(null);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
-    loadGames({ page_size: 100 });
-  }, [loadGames]);
+    loadGames({ page_size: 500 });
+    loadConfig();
+    // A sala continua aberta se a pessoa trocou de página.
+    invoke<RelaySession | null>('get_relay_session').then(s => { if (s) setCurrentSession(s); }).catch(() => {});
+  }, [loadGames, loadConfig]);
+
+  useEffect(() => {
+    if (config && !joinForm.player_name) setJoinForm(f => ({ ...f, player_name: config.network.player_name }));
+  }, [config]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleCreateSession = async () => {
     if (!hostForm.game_id) {
@@ -31,7 +41,7 @@ export function Netplay() {
     }
     setCreating(true);
     try {
-      const session = await invoke<any>('create_relay_session', { request: hostForm });
+      const session = await invoke<RelaySession>('create_relay_session', { request: hostForm });
       setCurrentSession(session);
       setActiveTab('sessions');
       success('Sessão criada! Código: ' + session.code);
@@ -43,13 +53,20 @@ export function Netplay() {
   };
 
   const handleJoinSession = async () => {
-    if (!joinForm.session_code || !joinForm.player_name) {
-      showError('Preencha código e nome');
+    if (!joinForm.session_code || !joinForm.game_id || !joinForm.player_name) {
+      showError('Preencha o código, o jogo e o seu nome');
       return;
     }
     setJoining(true);
     try {
-      const session = await invoke<any>('join_relay_session', { request: joinForm });
+      // O nome vale para todas as partidas: fica na configuração (network.player_name).
+      if (config && config.network.player_name !== joinForm.player_name) {
+        const novo = { ...config, network: { ...config.network, player_name: joinForm.player_name } };
+        await invoke('update_settings', { request: { config: novo } });
+      }
+      const session = await invoke<RelaySession>('join_relay_session', {
+        request: { session_code: joinForm.session_code, game_id: joinForm.game_id },
+      });
       setCurrentSession(session);
       setActiveTab('sessions');
       success('Entrou na sessão!');
@@ -62,7 +79,7 @@ export function Netplay() {
 
   const handleLeaveSession = async () => {
     try {
-      // TODO: invoke leave session
+      await invoke('leave_relay_session');
       setCurrentSession(null);
       success('Saiu da sessão');
     } catch (e) {
@@ -82,6 +99,7 @@ export function Netplay() {
   };
 
   const selectedGame = games.find(g => g.id === hostForm.game_id);
+  const sessionGame = currentSession ? games.find(g => g.id === currentSession.game_id) : undefined;
   const platformColor = selectedGame ? getPlatformColor(selectedGame.platform) : '#686880';
   const platformIcon = selectedGame ? getPlatformIcon(selectedGame.platform) : '🎮';
 
@@ -95,14 +113,14 @@ export function Netplay() {
             Netplay
           </h1>
           <p className="text-arena-textSecondary mt-1">
-            Jogue online com amigos via relay codes P2P — sem configuração de porta
+            Jogue com amigos pelo código da sala: na rede local, sem configurar nada
           </p>
         </div>
         <div className="flex gap-2">
-          <button className="btn-secondary gap-2">
+          <Link to="/settings" className="btn-secondary gap-2">
             <Settings className="w-4 h-4" />
             Configurações de rede
-          </button>
+          </Link>
         </div>
       </div>
 
@@ -169,19 +187,6 @@ export function Netplay() {
                 </select>
               </div>
 
-              <div className="flex items-center gap-3 p-3 bg-arena-bgTerritory rounded-lg border border-arena-border">
-                <input
-                  type="checkbox"
-                  id="is_host"
-                  checked={hostForm.is_host}
-                  onChange={(e) => setHostForm({ ...hostForm, is_host: e.target.checked })}
-                  className="w-4 h-4 rounded border-arena-border bg-arena-bgSecondary text-arena-accent focus:ring-arena-accent"
-                />
-                <label htmlFor="is_host" className="text-arena-text cursor-pointer">
-                  Eu sou o host (outros se conectam a mim)
-                </label>
-              </div>
-
               {selectedGame && (
                 <div className="p-4 bg-arena-bgTerritory rounded-lg border border-arena-border">
                   <div className="flex items-center gap-3">
@@ -214,9 +219,9 @@ export function Netplay() {
             <h2 className="text-lg font-semibold text-arena-text mb-4">Como funciona</h2>
             <div className="space-y-4 text-arena-textSecondary">
               <Step number={1} title="Escolha o jogo" desc="Selecione qualquer jogo da sua biblioteca que suporte netplay." />
-              <Step number={2} title="Crie a sessão" desc="O Arena gera um código único de 6 caracteres." />
-              <Step number={3} title="Compartilhe" desc="Envie o código para seus amigos via chat, Discord, etc." />
-              <Step number={4} title="Jogue!" desc="Amigos entram com o código — conexão P2P via relay." />
+              <Step number={2} title="Crie a sessão" desc="Na rede local o código tem 7 letras (vem do endereço do computador). Com servidor de partidas, 6." />
+              <Step number={3} title="Compartilhe" desc="Passe o código para quem vai jogar com você." />
+              <Step number={4} title="Jogue!" desc="Quem entra escolhe o mesmo jogo e digita o código: o RetroArch conecta direto em você." />
             </div>
 
             <div className="mt-6 p-4 bg-arena-accentDim rounded-lg border border-arena-accent/30">
@@ -225,10 +230,10 @@ export function Netplay() {
                 Segurança
               </h3>
               <ul className="text-sm text-arena-textSecondary space-y-1">
-                <li>• Conexão criptografada end-to-end</li>
-                <li>• Código expira após 24h sem uso</li>
                 <li>• Sem cadastro, sem login, sem telemetria</li>
-                <li>• Relay apenas para handshake inicial</li>
+                <li>• O servidor de partidas só apresenta os dois computadores: o jogo vai direto entre eles</li>
+                <li>• A sala some 30 segundos depois que quem hospeda fecha o Atlas</li>
+                <li>• O jogo em rede não é criptografado: jogue com quem você conhece</li>
               </ul>
             </div>
           </div>
@@ -250,11 +255,25 @@ export function Netplay() {
                     value={joinForm.session_code}
                     onChange={(e) => setJoinForm({ ...joinForm, session_code: e.target.value.toUpperCase() })}
                     className="input flex-1 text-center text-lg font-mono tracking-widest"
-                    placeholder="ABC123"
-                    maxLength={6}
+                    placeholder="ABCD234"
+                    maxLength={7}
                     autoFocus
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-arena-textSecondary mb-1">Jogo (o mesmo de quem hospeda)</label>
+                <select
+                  value={joinForm.game_id}
+                  onChange={(e) => setJoinForm({ ...joinForm, game_id: e.target.value })}
+                  className="input"
+                >
+                  <option value="">Selecione um jogo...</option>
+                  {games.map(game => (
+                    <option key={game.id} value={game.id}>{game.name} ({game.platform.toUpperCase()})</option>
+                  ))}
+                </select>
               </div>
 
               <div>
@@ -271,7 +290,7 @@ export function Netplay() {
 
               <button
                 onClick={handleJoinSession}
-                disabled={joining || !joinForm.session_code || !joinForm.player_name}
+                disabled={joining || !joinForm.session_code || !joinForm.game_id || !joinForm.player_name}
                 className="btn-primary w-full justify-center gap-2"
               >
                 <Link2 className="w-4 h-4" />
@@ -290,7 +309,7 @@ export function Netplay() {
               <li className="flex items-center gap-2"><Gamepad2 className="w-4 h-4" /> Certifique-se de ter o mesmo jogo (mesma região/versão)</li>
               <li className="flex items-center gap-2"><Wifi className="w-4 h-4" /> Conexão estável recomendada (cabo ou WiFi 5GHz)</li>
               <li className="flex items-center gap-2"><Shield className="w-4 h-4" /> Firewall/antivírus podem bloquear — adicione exceção se necessário</li>
-              <li className="flex items-center gap-2"><Clock className="w-4 h-4" /> Sessões expiram após 24h de inatividade</li>
+              <li className="flex items-center gap-2"><Clock className="w-4 h-4" /> A sala fecha quando quem hospeda sai</li>
             </ul>
           </div>
         </div>
@@ -304,7 +323,7 @@ export function Netplay() {
               <div className="flex items-start justify-between mb-6">
                 <div>
                   <h2 className="text-lg font-semibold text-arena-text">Sessão Ativa</h2>
-                  <p className="text-arena-textSecondary text-sm">Conectado ao relay</p>
+                  <p className="text-arena-textSecondary text-sm">{currentSession.relay_url ? 'Pelo servidor de partidas' : 'Na rede local'}</p>
                 </div>
                 <div className="flex items-center gap-3">
                   <div className="flex items-center gap-2 px-3 py-1 rounded-full bg-green-500/20 text-green-400 text-sm font-medium">
@@ -320,18 +339,18 @@ export function Netplay() {
 
               <div className="grid md:grid-cols-3 gap-4 mb-6">
                 <SessionInfo label="Código" value={currentSession.code} icon={Shield} copyable onCopy={() => copyCode(currentSession.code)} copied={copied} />
-                <SessionInfo label="Jogo" value={currentSession.game_id} icon={Gamepad2} />
+                <SessionInfo label="Jogo" value={sessionGame?.name ?? currentSession.game_id} icon={Gamepad2} />
                 <SessionInfo label="Jogadores" value={`${currentSession.players?.length || 0}/${currentSession.max_players}`} icon={Users} />
               </div>
 
               <div>
                 <h3 className="font-medium text-arena-text mb-3">Jogadores Conectados</h3>
                 <div className="space-y-2">
-                  {currentSession.players?.map((player: any) => (
+                  {currentSession.players?.map((player) => (
                     <div key={player.id} className="flex items-center justify-between p-3 bg-arena-bgTerritory rounded-lg border border-arena-border">
                       <div className="flex items-center gap-3">
                         <div className="w-8 h-8 rounded-full bg-arena-accentDim flex items-center justify-center">
-                          <span className="text-arena-accent font-medium">{player.name[0].toUpperCase()}</span>
+                          <span className="text-arena-accent font-medium">{(player.name[0] || '?').toUpperCase()}</span>
                         </div>
                         <div>
                           <p className="font-medium text-arena-text">{player.name} {player.is_host && <span className="badge badge-accent ml-2 text-xs">Host</span>}</p>

@@ -41,13 +41,17 @@ pub enum ArenaError {
     #[error("Backup inválido: {0}")]
     BackupInvalido(String),
 
-    #[error("IO error: {0}")]
+    /// Aviso pronto para a tela, quando nenhum dos tipos acima serve.
+    #[error("{0}")]
+    Aviso(String),
+
+    #[error("Erro de arquivo: {0}")]
     Io(#[from] std::io::Error),
 
-    #[error("Database error: {0}")]
+    #[error("Erro no banco de dados: {0}")]
     Db(#[from] rusqlite::Error),
 
-    #[error("JSON error: {0}")]
+    #[error("Dados em formato inválido: {0}")]
     Json(#[from] serde_json::Error),
 }
 

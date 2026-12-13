@@ -1,72 +1,60 @@
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::Read;
 use std::path::Path;
 
 pub struct Identificador;
 
+/// Até onde o começo do arquivo é lido: o cabeçalho de disco (ISO 9660) fica em 0x8000, e o SYSTEM.CNF do PS1 e do
+/// PS2, que diz qual dos dois é, costuma estar no primeiro megabyte.
+const COMECO: u64 = 1024 * 1024;
+
 impl Identificador {
-    pub fn identificar_arquivo(path: &Path) -> Option<String> {
-        let mut file = File::open(path).ok()?;
-        let mut header = [0u8; 32];
-        file.read_exact(&mut header).ok()?;
-        
-        // Magic bytes para consoles
-        match &header {
-            // NES - "NES\x1a"
-            h if h.starts_with(b"NES\x1a") => Some("nes".to_string()),
-            // SNES - primeiro byte 0x00 ou 0x80, verificar header interno
-            h if h[0] == 0x00 || h[0] == 0x80 => {
-                if Self::is_snes(&mut file) { Some("snes".to_string()) } else { None }
-            },
-            // Game Boy / GBC - "Nintendo" at 0x134
-            h if h.len() >= 0x144 && &h[0x134..0x13C] == b"Nintendo" => Some("gb".to_string()),
-            // GBA - "Nintendo" at 0x00
-            h if h.starts_with(b"Nintendo") => Some("gba".to_string()),
-            // N64 - "N64" at 0x20 ou 0x3E
-            h if h[0x20..].starts_with(b"N64") || h[0x3E..].starts_with(b"N64") => Some("n64".to_string()),
-            // PS1 - "PS-X" ou "PS1" no início
-            h if h.starts_with(b"PS-X") || h.starts_with(b"PS1") || h[0..4] == [0x00, 0x00, 0x00, 0x01] => Some("psx".to_string()),
-            // PS2 - "PS2" 
-            h if h.starts_with(b"PS2") => Some("ps2".to_string()),
-            // Dreamcast - "SEGA" at 0x8000
-            _ => {
-                file.seek(SeekFrom::Start(0x8000)).ok()?;
-                let mut dc_header = [0u8; 4];
-                file.read_exact(&mut dc_header).ok()?;
-                if dc_header == *b"SEGA" { return Some("dreamcast".to_string()); }
-                None
+    /// Descobre o console pelo conteúdo do arquivo. None quando não dá para ter certeza.
+    pub fn identificar_arquivo(path: &Path) -> Option<&'static str> {
+        let mut dados = Vec::new();
+        File::open(path).ok()?.take(COMECO).read_to_end(&mut dados).ok()?;
+        Self::identificar(&dados)
+    }
+
+    pub fn identificar(dados: &[u8]) -> Option<&'static str> {
+        // "get" em vez de índice: arquivo pequeno não derruba o programa.
+        let tem = |onde: usize, marca: &[u8]| dados.get(onde..onde + marca.len()) == Some(marca);
+
+        // NES: "NES\x1a"
+        if tem(0, b"NES\x1a") { return Some("nes"); }
+        // Nintendo 64, nas três ordens de bytes (.z64, .v64 e .n64)
+        if [[0x80, 0x37, 0x12, 0x40], [0x37, 0x80, 0x40, 0x12], [0x40, 0x12, 0x37, 0x80]].iter().any(|m| tem(0, m)) {
+            return Some("n64");
+        }
+        // Game Boy e Color: o logotipo da Nintendo em 0x104
+        if tem(0x104, &[0xCE, 0xED, 0x66, 0x66, 0xCC, 0x0D]) { return Some("gameboy"); }
+        // Game Boy Advance: o logotipo em 0x04 e o byte fixo 0x96 em 0xB2
+        if tem(0x04, &[0x24, 0xFF, 0xAE, 0x51]) && tem(0xB2, &[0x96]) { return Some("gba"); }
+        // Discos da Sega: a marca no começo, ou depois dos 16 bytes do setor cru (.bin)
+        for inicio in [0, 0x10] {
+            if tem(inicio, b"SEGA SEGAKATANA") { return Some("dreamcast"); }
+            if tem(inicio, b"SEGA SEGASATURN") { return Some("saturn"); }
+        }
+        // Mega Drive: "SEGA" em 0x100 (o 32X tem a mesma marca e outro nome)
+        if tem(0x100, b"SEGA") || tem(0x100, b" SEGA") { return (!tem(0x100, b"SEGA 32X")).then_some("genesis"); }
+        // Super Nintendo: a soma e o complemento dela, com ou sem os 512 bytes do copiador
+        if Self::is_snes(dados) { return Some("snes"); }
+        // PlayStation 1 e 2: disco com "PLAYSTATION" no cabeçalho; só o do PS2 tem BOOT2 no SYSTEM.CNF
+        for inicio in [0x8000, 0x9318] {
+            if tem(inicio + 1, b"CD001") && tem(inicio + 8, b"PLAYSTATION") {
+                let acha = |marca: &[u8]| dados.windows(marca.len()).any(|janela| janela == marca);
+                return if acha(b"BOOT2") { Some("ps2") } else if acha(b"BOOT") { Some("psx") } else { None };
             }
         }
+        None
     }
 
-    fn is_snes(file: &mut File) -> bool {
-        let _ = file.seek(SeekFrom::Start(0x7FC0));
-        let mut header = [0u8; 0x20];
-        file.read_exact(&mut header).is_ok() && &header[0..4] == b"SNES"
-    }
-
-    pub fn identificar_por_extensao(ext: &str) -> Option<&'static str> {
-        match ext.to_lowercase().as_str() {
-            "nes" => Some("nes"),
-            "sfc" | "smc" => Some("snes"),
-            "gb" => Some("gb"),
-            "gbc" => Some("gbc"),
-            "gba" => Some("gba"),
-            "n64" | "z64" | "v64" => Some("n64"),
-            "iso" | "bin" | "cue" => Some("psx"), // pode ser psx, ps2, dreamcast, etc
-            "chd" => Some("psx"), // pode ser vários consoles
-            "gdi" => Some("dreamcast"),
-            "a26" => Some("atari2600"),
-            "a78" => Some("atari7800"),
-            "5200" => Some("atari5200"),
-            "lnx" => Some("lynx"),
-            "ngp" | "ngc" => Some("ngp"),
-            "pce" | "sgx" => Some("pce"),
-            "ws" | "wsc" => Some("wswan"),
-            "vec" => Some("vectrex"),
-            "zip" => None, // precisa extrair
-            "7z" => None,
-            _ => None,
-        }
+    fn is_snes(dados: &[u8]) -> bool {
+        let copiador = if dados.len() % 1024 == 512 { 512 } else { 0 };
+        [0x7FDC, 0xFFDC].iter().any(|cabecalho| {
+            let Some(m) = dados.get(cabecalho + copiador..cabecalho + copiador + 4) else { return false };
+            let (complemento, soma) = (u16::from_le_bytes([m[0], m[1]]), u16::from_le_bytes([m[2], m[3]]));
+            soma != 0 && complemento != 0 && soma ^ complemento == 0xFFFF
+        })
     }
 }

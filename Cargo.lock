@@ -115,7 +115,6 @@ dependencies = [
 name = "arena-core"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "rusqlite",
  "serde",
  "serde_json",
@@ -141,6 +140,7 @@ version = "0.1.0"
 dependencies = [
  "arena-core",
  "blake3",
+ "chrono",
  "flate2",
  "serde",
  "serde_json",

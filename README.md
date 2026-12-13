@@ -27,6 +27,8 @@ O que mudou na 0.2.0, e por quê: [`CHANGELOG.md`](CHANGELOG.md).
 - Servidor e linha de comando: `compilar.bat` (ou `cargo build --release -p arena-cli`).
 - Janela: com o Node.js, `cd ui`, `npm install` e `npm run tauri build`.
 - Testes: `cargo test --workspace --exclude arena-tauri` e, na tela, `npx tsc --noEmit`.
+- A tela com os dados de verdade, num navegador sem janela: `python3 testes/teste_tela.py` (com o ARENA ao lado).
+- Para quem trabalha aqui (pessoas e assistentes): [`AGENTS.md`](AGENTS.md) e [`memoria/ESTADO.md`](memoria/ESTADO.md).
 
 ## Regras que valem nas duas partes
 
